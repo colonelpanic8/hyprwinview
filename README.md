@@ -281,14 +281,13 @@ or with `-DHYPRWINVIEW_AUDIO=OFF`, the plugin builds without the feature and
 missing dependencies a build error.
 
 Set `show_audio_icon = 1` to badge each window overview tile whose window is
-playing sound. `audio_icon_size` (default `22`) and `audio_icon_position`
+playing sound. `audio_icon_size` (default `32`) and `audio_icon_position`
 (`"top left"`, `"top right"`, `"bottom left"`, or `"bottom right"`; default
-`"top right"`) place the badge in a corner of the tile. Its margins, backplate
-color, and padding reuse the `app_icon_margin_*` and `app_icon_backplate_*`
-settings. A bright
-speaker with two waves means the sound was traced to that window. A dim speaker
-with one wave means it came from that application but could not be narrowed to
-one of its windows.
+`"top right"`) place the badge in a corner of the tile, using the
+`app_icon_margin_x`/`app_icon_margin_y` margins. `audio_icon_color` (default
+`rgba(4ade80ff)`) sets its accent. A filled disc means the sound was traced to
+that window. An outlined ring with a single wave means it came from that
+application but could not be narrowed to one of its windows.
 
 The feature is off by default and runs nothing while off. Changing
 `show_audio_icon` at runtime starts or stops it immediately, so a keybind can

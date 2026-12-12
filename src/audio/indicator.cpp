@@ -33,6 +33,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -213,18 +214,47 @@ namespace {
         std::unordered_map<uint64_t, Audio::eIndicator> indicators;
     };
 
-    std::unique_ptr<CAudioIndicator>                                  g_indicator;
-    std::map<std::pair<int, Audio::eIndicator>, SP<Render::ITexture>> g_badges;
+    std::unique_ptr<CAudioIndicator> g_indicator;
+    using BadgeKey = std::tuple<int, Audio::eIndicator, uint64_t>;
+    std::map<BadgeKey, SP<Render::ITexture>> g_badges;
 
-    // A speaker with sound waves on a 24-unit grid. App badges are dimmer with one wave, since
-    // the sound may come from another window of the same app.
-    SP<Render::ITexture> drawBadge(Audio::eIndicator indicator, int sizePx) {
+    // A speaker on a disc, drawn on a 24-unit grid. A window badge is a filled accent disc; an app
+    // badge, whose sound may come from another window of the same app, is an accent ring with a
+    // single wave.
+    SP<Render::ITexture> drawBadge(Audio::eIndicator indicator, int sizePx,
+                                   const CHyprColor& accent) {
         auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sizePx, sizePx);
         auto* cr      = cairo_create(surface);
         cairo_scale(cr, sizePx / 24.0, sizePx / 24.0);
 
-        const bool WINDOW = indicator == Audio::eIndicator::Window;
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, WINDOW ? 1.0 : 0.55);
+        const bool       WINDOW = indicator == Audio::eIndicator::Window;
+        constexpr double CENTER = 12.0;
+        constexpr double TAU    = 2.0 * std::numbers::pi;
+
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, WINDOW ? 0.45 : 0.6);
+        cairo_arc(cr, CENTER, CENTER, 12.0, 0.0, TAU);
+        cairo_fill(cr);
+
+        cairo_set_source_rgba(cr, accent.r, accent.g, accent.b, accent.a);
+        if (WINDOW) {
+            cairo_arc(cr, CENTER, CENTER, 10.6, 0.0, TAU);
+            cairo_fill(cr);
+            const double LUMA = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b;
+            if (LUMA > 0.55)
+                cairo_set_source_rgba(cr, 0.04, 0.07, 0.05, 1.0);
+            else
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
+        } else {
+            cairo_set_line_width(cr, 1.5);
+            cairo_arc(cr, CENTER, CENTER, 9.85, 0.0, TAU);
+            cairo_stroke(cr);
+        }
+
+        // The speaker glyph is laid out on its own 24-unit grid, centered at (10.6, 12).
+        cairo_translate(cr, CENTER, CENTER);
+        cairo_scale(cr, 0.6, 0.6);
+        cairo_translate(cr, -10.6, -12.0);
+
         cairo_move_to(cr, 3.0, 9.0);
         cairo_line_to(cr, 7.0, 9.0);
         cairo_line_to(cr, 12.0, 4.5);
@@ -324,20 +354,13 @@ void Winview::drawAudioBadge(Render::CRenderContext& ctx, const PHLMONITOR& moni
 
     const double SCALE   = monitor->m_scale;
     const int    SIZE    = std::max(1, scaledPx(*WinviewConfig::PAUDIOICONSIZE(), SCALE));
-    auto&        texture = g_badges[{SIZE, INDICATOR}];
+    const auto   COLOR   = static_cast<uint64_t>(*WinviewConfig::PAUDIOICONCOLOR());
+    auto&        texture = g_badges[{SIZE, INDICATOR, COLOR}];
     if (!texture)
-        texture = drawBadge(INDICATOR, SIZE);
+        texture = drawBadge(INDICATOR, SIZE, CHyprColor{COLOR});
 
     const Vector2D MARGIN{static_cast<double>(*WinviewConfig::PAPPICONMARGINX()),
                           static_cast<double>(*WinviewConfig::PAPPICONMARGINY())};
-    const CBox     BOX     = badgeBox(tilePx, SIZE, MARGIN * SCALE);
-    const int      PADDING = scaledPx(*WinviewConfig::PAPPICONBACKPLATEPADDING(), SCALE);
-    if (PADDING > 0) {
-        CHyprColor backplate{static_cast<uint64_t>(*WinviewConfig::PAPPICONBACKPLATE())};
-        backplate.a *= alpha;
-        Render::GL::g_pHyprOpenGL->renderRect(ctx, BOX.copy().expand(PADDING).round(), backplate,
-                                              {.damage = &damage, .round = PADDING});
-    }
-    Render::GL::g_pHyprOpenGL->renderTexture(ctx, texture, BOX,
+    Render::GL::g_pHyprOpenGL->renderTexture(ctx, texture, badgeBox(tilePx, SIZE, MARGIN * SCALE),
                                              {.damage = &damage, .a = static_cast<float>(alpha)});
 }

@@ -68,7 +68,9 @@
       "app icon backplate padding", 6)                                                             \
     X(CIntValue, INTEGER, PSHOWAUDIOICON, "show_audio_icon",                                       \
       "show experimental audio playing badges", 0)                                                 \
-    X(CIntValue, INTEGER, PAUDIOICONSIZE, "audio_icon_size", "audio badge size", 22)               \
+    X(CIntValue, INTEGER, PAUDIOICONSIZE, "audio_icon_size", "audio badge size", 32)               \
+    X(CColorValue, INTEGER, PAUDIOICONCOLOR, "audio_icon_color", "audio badge accent color",       \
+      0xFF4ADE80)                                                                                  \
     X(CStringValue, STRING, PAUDIOICONPOSITION, "audio_icon_position", "audio badge position",     \
       "top right")                                                                                 \
     X(CIntValue, INTEGER, PSHOWWINDOWTEXT, "show_window_text",                                     \
