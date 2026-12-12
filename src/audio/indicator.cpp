@@ -12,6 +12,7 @@
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/X11Backend.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/xwayland/XSurface.hpp>
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <expected>
 #include <format>
@@ -214,72 +216,170 @@ namespace {
         std::unordered_map<uint64_t, Audio::eIndicator> indicators;
     };
 
+    struct SBadgeTextures {
+        SP<Render::ITexture> base;
+        SP<Render::ITexture> innerWave;
+        SP<Render::ITexture> outerWave;
+        SP<Render::ITexture> pulseRing;
+    };
+
+    struct SBadgeAnimation {
+        double innerWaveAlpha = 1.0;
+        double outerWaveAlpha = 1.0;
+        double pulseAlpha     = 0.0;
+        double pulseRadius    = 0.45;
+    };
+
+    constexpr double                 PULSE_RING_GRID_RADIUS = 10.2;
+
     std::unique_ptr<CAudioIndicator> g_indicator;
     using BadgeKey = std::tuple<int, Audio::eIndicator, uint64_t>;
-    std::map<BadgeKey, SP<Render::ITexture>> g_badges;
+    std::map<BadgeKey, SBadgeTextures> g_badges;
 
-    // A speaker on a disc, drawn on a 24-unit grid. A window badge is a filled accent disc; an app
-    // badge, whose sound may come from another window of the same app, is an accent ring with a
-    // single wave.
-    SP<Render::ITexture> drawBadge(Audio::eIndicator indicator, int sizePx,
-                                   const CHyprColor& accent) {
+    template <typename Draw>
+    SP<Render::ITexture> renderCairoTexture(int sizePx, Draw&& draw) {
         auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sizePx, sizePx);
         auto* cr      = cairo_create(surface);
         cairo_scale(cr, sizePx / 24.0, sizePx / 24.0);
+        draw(cr);
+        cairo_destroy(cr);
+        cairo_surface_flush(surface);
+        auto texture = g_pHyprRenderer->createTexture(surface);
+        cairo_surface_destroy(surface);
+        return texture;
+    }
 
-        const bool       WINDOW = indicator == Audio::eIndicator::Window;
-        constexpr double CENTER = 12.0;
-        constexpr double TAU    = 2.0 * std::numbers::pi;
-
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, WINDOW ? 0.45 : 0.6);
-        cairo_arc(cr, CENTER, CENTER, 12.0, 0.0, TAU);
-        cairo_fill(cr);
-
-        cairo_set_source_rgba(cr, accent.r, accent.g, accent.b, accent.a);
-        if (WINDOW) {
-            cairo_arc(cr, CENTER, CENTER, 10.6, 0.0, TAU);
-            cairo_fill(cr);
+    void setGlyphColor(cairo_t* cr, Audio::eIndicator indicator, const CHyprColor& accent) {
+        if (indicator == Audio::eIndicator::Window) {
             const double LUMA = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b;
             if (LUMA > 0.55)
                 cairo_set_source_rgba(cr, 0.04, 0.07, 0.05, 1.0);
             else
                 cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
         } else {
-            cairo_set_line_width(cr, 1.5);
-            cairo_arc(cr, CENTER, CENTER, 9.85, 0.0, TAU);
-            cairo_stroke(cr);
+            cairo_set_source_rgba(cr, accent.r, accent.g, accent.b, accent.a);
         }
+    }
 
-        // The speaker glyph is laid out on its own 24-unit grid, centered at (10.6, 12).
+    // The speaker glyph is laid out on its own 24-unit grid, centered at (10.6, 12).
+    void applyGlyphTransform(cairo_t* cr) {
+        constexpr double CENTER = 12.0;
         cairo_translate(cr, CENTER, CENTER);
         cairo_scale(cr, 0.6, 0.6);
         cairo_translate(cr, -10.6, -12.0);
+    }
 
-        cairo_move_to(cr, 3.0, 9.0);
-        cairo_line_to(cr, 7.0, 9.0);
-        cairo_line_to(cr, 12.0, 4.5);
-        cairo_line_to(cr, 12.0, 19.5);
-        cairo_line_to(cr, 7.0, 15.0);
-        cairo_line_to(cr, 3.0, 15.0);
-        cairo_close_path(cr);
-        cairo_fill(cr);
+    SP<Render::ITexture> drawBadgeBase(Audio::eIndicator indicator, int sizePx,
+                                       const CHyprColor& accent) {
+        return renderCairoTexture(sizePx, [indicator, &accent](cairo_t* cr) {
+            const bool       WINDOW = indicator == Audio::eIndicator::Window;
+            constexpr double CENTER = 12.0;
+            constexpr double TAU    = 2.0 * std::numbers::pi;
 
-        cairo_set_line_width(cr, 2.0);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        constexpr double SPREAD = std::numbers::pi / 4.0;
-        for (const double RADIUS : {4.5, 8.0}) {
-            if (!WINDOW && RADIUS > 5.0)
-                break;
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, 12.5, 12.0, RADIUS, -SPREAD, SPREAD);
+            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, WINDOW ? 0.45 : 0.6);
+            cairo_arc(cr, CENTER, CENTER, 12.0, 0.0, TAU);
+            cairo_fill(cr);
+
+            cairo_set_source_rgba(cr, accent.r, accent.g, accent.b, accent.a);
+            if (WINDOW) {
+                cairo_arc(cr, CENTER, CENTER, 10.6, 0.0, TAU);
+                cairo_fill(cr);
+            } else {
+                cairo_set_line_width(cr, 1.5);
+                cairo_arc(cr, CENTER, CENTER, 9.85, 0.0, TAU);
+                cairo_stroke(cr);
+            }
+
+            setGlyphColor(cr, indicator, accent);
+            applyGlyphTransform(cr);
+
+            cairo_move_to(cr, 3.0, 9.0);
+            cairo_line_to(cr, 7.0, 9.0);
+            cairo_line_to(cr, 12.0, 4.5);
+            cairo_line_to(cr, 12.0, 19.5);
+            cairo_line_to(cr, 7.0, 15.0);
+            cairo_line_to(cr, 3.0, 15.0);
+            cairo_close_path(cr);
+            cairo_fill(cr);
+        });
+    }
+
+    SP<Render::ITexture> drawBadgeWave(Audio::eIndicator indicator, int sizePx,
+                                       const CHyprColor& accent, double radius) {
+        return renderCairoTexture(sizePx, [indicator, &accent, radius](cairo_t* cr) {
+            setGlyphColor(cr, indicator, accent);
+            applyGlyphTransform(cr);
+
+            cairo_set_line_width(cr, 2.0);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            constexpr double SPREAD = std::numbers::pi / 4.0;
+            cairo_arc(cr, 12.5, 12.0, radius, -SPREAD, SPREAD);
             cairo_stroke(cr);
+        });
+    }
+
+    SP<Render::ITexture> drawPulseRing(int sizePx, const CHyprColor& accent) {
+        return renderCairoTexture(std::max(sizePx * 2, 64), [&accent](cairo_t* cr) {
+            constexpr double CENTER = 12.0;
+            constexpr double TAU    = 2.0 * std::numbers::pi;
+            cairo_set_source_rgba(cr, accent.r, accent.g, accent.b, accent.a);
+            cairo_set_line_width(cr, 1.15);
+            cairo_arc(cr, CENTER, CENTER, PULSE_RING_GRID_RADIUS, 0.0, TAU);
+            cairo_stroke(cr);
+        });
+    }
+
+    // A speaker on a disc, split into cached layers so animation needs no per-frame Cairo work. A
+    // window badge is a filled accent disc with two waves and a soft expanding pulse ring; an app
+    // badge, whose sound may come from another window of the same app, is an accent ring with a
+    // single gently breathing wave.
+    SBadgeTextures drawBadgeLayers(Audio::eIndicator indicator, int sizePx,
+                                   const CHyprColor& accent) {
+        SBadgeTextures layers;
+        layers.base      = drawBadgeBase(indicator, sizePx, accent);
+        layers.innerWave = drawBadgeWave(indicator, sizePx, accent, 4.5);
+        if (indicator == Audio::eIndicator::Window) {
+            layers.outerWave = drawBadgeWave(indicator, sizePx, accent, 8.0);
+            layers.pulseRing = drawPulseRing(sizePx, accent);
+        }
+        return layers;
+    }
+
+    double waveLevel(double phaseOffset) {
+        return 0.5 * (1.0 + std::cos(phaseOffset * 2.0 * std::numbers::pi));
+    }
+
+    SBadgeAnimation badgeAnimation(Audio::eIndicator indicator, double elapsedSeconds) {
+        constexpr double PERIOD_SEC  = 1.8;
+        constexpr double INNER_PEAK  = 0.25;
+        constexpr double OUTER_PEAK  = 0.42;
+        constexpr double PULSE_START = 0.30;
+        constexpr double PULSE_END   = 0.92;
+        constexpr double FADE_IN_END = 0.14;
+
+        double           phase = std::fmod(elapsedSeconds, PERIOD_SEC) / PERIOD_SEC;
+        if (phase < 0.0)
+            phase += 1.0;
+
+        SBadgeAnimation anim;
+        if (indicator != Audio::eIndicator::Window) {
+            anim.innerWaveAlpha = 0.48 + 0.52 * waveLevel(phase - INNER_PEAK);
+            return anim;
         }
 
-        cairo_destroy(cr);
-        cairo_surface_flush(surface);
-        auto texture = g_pHyprRenderer->createTexture(surface);
-        cairo_surface_destroy(surface);
-        return texture;
+        anim.innerWaveAlpha = 0.42 + 0.58 * waveLevel(phase - INNER_PEAK);
+        anim.outerWaveAlpha = 0.30 + 0.70 * waveLevel(phase - OUTER_PEAK);
+
+        if (phase >= PULSE_START && phase < PULSE_END) {
+            const double PROGRESS = (phase - PULSE_START) / (PULSE_END - PULSE_START);
+            const double EASED    = 1.0 - std::pow(1.0 - PROGRESS, 3.0);
+            const double FADE_IN =
+                std::sin(std::numbers::pi * 0.5 * std::min(1.0, PROGRESS / FADE_IN_END));
+            const double FADE_OUT = (1.0 - PROGRESS) * (1.0 - PROGRESS);
+            anim.pulseRadius      = 0.45 + 0.27 * EASED;
+            anim.pulseAlpha       = 0.58 * FADE_IN * FADE_OUT;
+        }
+        return anim;
     }
 
     CHyprSignalListener g_preReload;
@@ -352,15 +452,41 @@ void Winview::drawAudioBadge(Render::CRenderContext& ctx, const PHLMONITOR& moni
     if (INDICATOR == Audio::eIndicator::None)
         return;
 
-    const double SCALE   = monitor->m_scale;
-    const int    SIZE    = std::max(1, scaledPx(*WinviewConfig::PAUDIOICONSIZE(), SCALE));
-    const auto   COLOR   = static_cast<uint64_t>(*WinviewConfig::PAUDIOICONCOLOR());
-    auto&        texture = g_badges[{SIZE, INDICATOR, COLOR}];
-    if (!texture)
-        texture = drawBadge(INDICATOR, SIZE, CHyprColor{COLOR});
+    const double SCALE  = monitor->m_scale;
+    const int    SIZE   = std::max(1, scaledPx(*WinviewConfig::PAUDIOICONSIZE(), SCALE));
+    const auto   COLOR  = static_cast<uint64_t>(*WinviewConfig::PAUDIOICONCOLOR());
+    auto&        layers = g_badges[{SIZE, INDICATOR, COLOR}];
+    if (!layers.base)
+        layers = drawBadgeLayers(INDICATOR, SIZE, CHyprColor{COLOR});
 
-    const Vector2D MARGIN{static_cast<double>(*WinviewConfig::PAPPICONMARGINX()),
+    const Vector2D    MARGIN{static_cast<double>(*WinviewConfig::PAPPICONMARGINX()),
                           static_cast<double>(*WinviewConfig::PAPPICONMARGINY())};
-    Render::GL::g_pHyprOpenGL->renderTexture(ctx, texture, badgeBox(tilePx, SIZE, MARGIN * SCALE),
+    const CBox        BADGE = badgeBox(tilePx, SIZE, MARGIN * SCALE);
+
+    static const auto ANIMATION_EPOCH = Time::steadyNow();
+    const auto        ANIM            = *WinviewConfig::PAUDIOICONANIMATE() != 0 ?
+                          badgeAnimation(INDICATOR,
+                                         std::chrono::duration<double>(Time::steadyNow() - ANIMATION_EPOCH).count()) :
+                          SBadgeAnimation{};
+
+    if (INDICATOR == Audio::eIndicator::Window && ANIM.pulseAlpha > 0.001 && layers.pulseRing) {
+        const double BOX_SIZE =
+            (ANIM.pulseRadius * static_cast<double>(SIZE)) / (PULSE_RING_GRID_RADIUS / 24.0);
+        const auto CENTER = BADGE.middle();
+        const CBox PULSE_BOX{CENTER.x - BOX_SIZE / 2.0, CENTER.y - BOX_SIZE / 2.0, BOX_SIZE,
+                             BOX_SIZE};
+        Render::GL::g_pHyprOpenGL->renderTexture(
+            ctx, layers.pulseRing, PULSE_BOX,
+            {.damage = &damage, .a = static_cast<float>(alpha * ANIM.pulseAlpha)});
+    }
+
+    Render::GL::g_pHyprOpenGL->renderTexture(ctx, layers.base, BADGE,
                                              {.damage = &damage, .a = static_cast<float>(alpha)});
+    Render::GL::g_pHyprOpenGL->renderTexture(
+        ctx, layers.innerWave, BADGE,
+        {.damage = &damage, .a = static_cast<float>(alpha * ANIM.innerWaveAlpha)});
+    if (INDICATOR == Audio::eIndicator::Window && layers.outerWave)
+        Render::GL::g_pHyprOpenGL->renderTexture(
+            ctx, layers.outerWave, BADGE,
+            {.damage = &damage, .a = static_cast<float>(alpha * ANIM.outerWaveAlpha)});
 }
