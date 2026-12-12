@@ -120,9 +120,10 @@ int main(int argc, char** argv) {
                               .parentOf = Audio::parentPid};
 
     std::println("windows: {}", snapshot.windows.size());
-    std::println("playing MPRIS sessions: {}", snapshot.sessions.size());
+    std::println("MPRIS sessions: {}", snapshot.sessions.size());
     for (const auto& session : snapshot.sessions)
-        std::println("  pid {} ({}): \"{}\"", session.pid, lineage(session.pid), session.title);
+        std::println("  pid {} ({}) {}: \"{}\"", session.pid, lineage(session.pid),
+                     session.inactiveSince ? "inactive" : "playing", session.title);
     std::println("audible streams: {}", snapshot.streams.size());
     for (const auto& stream : snapshot.streams)
         std::println("  node {} pid {} ({}) app \"{}\" binary \"{}\" app_id \"{}\" media \"{}\"",

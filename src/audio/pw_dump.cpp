@@ -113,7 +113,8 @@ namespace Audio {
         }
     }
 
-    std::expected<bool, std::string> CPwDumpReader::feed(std::string_view bytes) {
+    std::expected<bool, std::string> CPwDumpReader::feed(std::string_view  bytes,
+                                                         Clock::time_point now) {
         pending.append(bytes);
 
         bool        applied = false;
@@ -127,11 +128,13 @@ namespace Audio {
             if (LINE != "]" && LINE != "]\r")
                 continue;
 
-            auto result = applyBatch(pending.substr(0, start));
+            // The initial dump describes pre-existing streams, regardless of which adapter starts first.
+            auto result = applyBatch(pending.substr(0, start), initial ? Clock::time_point{} : now);
             pending.erase(0, start);
             start = 0;
             if (!result)
                 return std::unexpected(std::move(result.error()));
+            initial = false;
             applied = true;
         }
 
@@ -146,7 +149,8 @@ namespace Audio {
         return true;
     }
 
-    std::expected<void, std::string> CPwDumpReader::applyBatch(const std::string& json) {
+    std::expected<void, std::string> CPwDumpReader::applyBatch(const std::string& json,
+                                                               Clock::time_point  now) {
         Json batch;
         if (const auto ERROR = glz::read_json(batch, json))
             return std::unexpected(
@@ -170,9 +174,14 @@ namespace Audio {
             if (TYPE == "PipeWire:Interface:Client" && props)
                 clients.insert_or_assign(*ID, readProps(*props));
             else if (TYPE == "PipeWire:Interface:Node" && props &&
-                     string(field(*props, "media.class")) == "Stream/Output/Audio")
-                nodes.insert_or_assign(*ID, SNode{readProps(*props), audible(*info)});
-            else if (TYPE == "PipeWire:Interface:Node")
+                     string(field(*props, "media.class")) == "Stream/Output/Audio") {
+                auto& node         = nodes[*ID];
+                node.props         = readProps(*props);
+                const bool AUDIBLE = audible(*info);
+                if (AUDIBLE && !node.audible)
+                    node.activeSince = now;
+                node.audible = AUDIBLE;
+            } else if (TYPE == "PipeWire:Interface:Node")
                 nodes.erase(*ID);
         }
         return {};
@@ -201,13 +210,14 @@ namespace Audio {
                        firstSet(firstSet(C.secPid, N.secPid), PROCESS_ID);
 
             result.push_back({
-                .id        = nodeId,
-                .pid       = PID.value_or(0),
-                .appName   = firstSet(N.appName, C.appName),
-                .binary    = firstSet(N.binary, C.binary),
-                .appId     = firstSet(N.appId, C.appId),
-                .mediaName = N.mediaName,
-                .x11Xid    = firstSet(N.x11Xid, C.x11Xid),
+                .id          = nodeId,
+                .pid         = PID.value_or(0),
+                .appName     = firstSet(N.appName, C.appName),
+                .binary      = firstSet(N.binary, C.binary),
+                .appId       = firstSet(N.appId, C.appId),
+                .mediaName   = N.mediaName,
+                .x11Xid      = firstSet(N.x11Xid, C.x11Xid),
+                .activeSince = node.activeSince,
             });
         }
         std::ranges::sort(result, {}, &SStream::id);
@@ -220,6 +230,7 @@ namespace Audio {
 
     void CPwDumpReader::clear() {
         pending.clear();
+        initial = true;
         nodes.clear();
         clients.clear();
         streams.clear();

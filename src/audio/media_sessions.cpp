@@ -140,11 +140,21 @@ namespace Audio {
         return changes;
     }
 
+    void CMediaSessions::SPlayer::setStatus(std::string_view status) {
+        playing = status == "Playing";
+        if (status != "Paused" && status != "Stopped")
+            inactiveSince.reset();
+        else if (!inactiveSince)
+            inactiveSince = Clock::now();
+    }
+
     std::vector<SMediaSession> CMediaSessions::sessions() const {
         std::vector<SMediaSession> result;
         for (const auto& [name, player] : players) {
-            if (player->playing && player->pid > 0)
-                result.push_back({.pid = player->pid, .title = player->title});
+            if (player->pid > 0 && (player->playing || player->inactiveSince))
+                result.push_back({.pid           = player->pid,
+                                  .title         = player->title,
+                                  .inactiveSince = player->inactiveSince});
         }
         return result;
     }
@@ -315,7 +325,7 @@ namespace Audio {
             if (readPlayerProperties(message, state) < 0)
                 return 0;
             if (state.hasStatus)
-                player->playing = state.status == "Playing";
+                player->setStatus(state.status);
             if (state.hasTitle)
                 player->title = state.title;
             self->changed();
@@ -356,8 +366,8 @@ namespace Audio {
         SPlayerState state;
         if (methodFailed(message) || readPlayerProperties(message, state) < 0)
             return 0;
-        player->playing = state.hasStatus && state.status == "Playing";
-        player->title   = state.title;
+        player->setStatus(state.status);
+        player->title = state.title;
         player->sessions->changed();
         return 0;
     }

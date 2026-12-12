@@ -115,11 +115,15 @@ namespace Audio {
             SOwnerStrategy{eOwnerVia::AppId, ownerByAppId},
         };
 
+        struct STitleEvidence {
+            std::vector<std::string> titles;
+            bool                     inactive = false;
+        };
+
         // Playerctld-style proxies re-export other players under their own PID, so a session
         // counts only when its PID belongs to the stream's process lineage or to a candidate.
-        std::vector<std::string> mediaSessionNeedles(const SIndex&          index,
-                                                     const SStreamEvidence& evidence,
-                                                     const Candidates&      candidates) {
+        STitleEvidence mediaSessionEvidence(const SIndex& index, const SStreamEvidence& evidence,
+                                            const Candidates& candidates) {
             const auto& WINDOWS = index.snapshot.windows;
             auto        owned   = [&](Pid pid) {
                 return std::ranges::find(evidence.lineage, pid) != evidence.lineage.end() ||
@@ -127,25 +131,31 @@ namespace Audio {
                                                  [&](std::size_t i) { return WINDOWS[i].pid == pid; });
             };
 
-            std::vector<std::string> needles;
+            STitleEvidence result;
             for (const auto& session : index.snapshot.sessions) {
-                if (session.pid > 0 && owned(session.pid))
-                    needles.push_back(session.title);
+                if (session.pid <= 0 || !owned(session.pid))
+                    continue;
+                if (!session.inactiveSince)
+                    result.titles.push_back(session.title);
+                else if (*session.inactiveSince >= evidence.stream.activeSince)
+                    result.inactive = true;
             }
-            return needles;
+            // A playing session, even without a title, takes precedence over another player's pause.
+            if (!result.titles.empty())
+                result.inactive = false;
+            return result;
         }
 
         struct SDisambiguatorEntry {
             eDisambiguator   id;
             std::string_view name;
-            std::vector<std::string> (*needles)(const SIndex&, const SStreamEvidence&,
-                                                const Candidates&);
+            STitleEvidence (*evidence)(const SIndex&, const SStreamEvidence&, const Candidates&);
         };
 
-        // Indexed by eDisambiguator. A disambiguator only produces needles; matching them against
-        // window titles is shared.
+        // Indexed by eDisambiguator. Matching against window titles is shared.
         constexpr std::array DISAMBIGUATORS = {
-            SDisambiguatorEntry{eDisambiguator::MediaSession, "media_session", mediaSessionNeedles},
+            SDisambiguatorEntry{eDisambiguator::MediaSession, "media_session",
+                                mediaSessionEvidence},
         };
 
         constexpr bool disambiguatorsIndexedByEnum() {
@@ -272,8 +282,11 @@ namespace Audio {
 
             for (const auto ID : RULE.disambiguate) {
                 const auto& ENTRY = DISAMBIGUATORS[static_cast<std::size_t>(ID)];
-                const auto  MATCHED =
-                    narrow(index, candidates, ENTRY.needles(index, EVIDENCE, candidates));
+                const auto  HINTS = ENTRY.evidence(index, EVIDENCE, candidates);
+                // Chrome can leave the stream running for seconds after a pause.
+                if (HINTS.inactive)
+                    return result;
+                const auto MATCHED = narrow(index, candidates, HINTS.titles);
                 if (!MATCHED.empty() && MATCHED.size() < candidates.size()) {
                     result.narrowedBy = ID;
                     result.windows    = keysOf(index, MATCHED);

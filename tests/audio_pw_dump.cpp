@@ -152,6 +152,7 @@ static const SStream              SPOTIFY = {.id        = 68,
                                              .x11Xid    = std::nullopt};
 
 static void                       testBatches() {
+    using namespace std::chrono_literals;
     Audio::CPwDumpReader reader;
 
     const auto           SPLIT = INITIAL.find("\"softMute\"");
@@ -161,16 +162,26 @@ static void                       testBatches() {
     expect(reader.audibleStreams() == std::vector{SPOTIFY},
                                  "pulse stream PID did not come from application.process.id");
 
-    expect(reader.feed(PW_PLAY_STARTED) == true, "native stream not added");
-    const SStream PW_PLAY = {.id        = 100,
-                                                   .pid       = 294259,
-                                                   .appName   = "pw-play",
-                                                   .binary    = "pw-cat",
-                                                   .appId     = "",
-                                                   .mediaName = "hwv-silence-test",
-                                                   .x11Xid    = std::nullopt};
+    const auto STARTED = Audio::Clock::time_point{} + 1s;
+    expect(reader.feed(PW_PLAY_STARTED, STARTED) == true, "native stream not added");
+    const SStream PW_PLAY = {.id          = 100,
+                                                   .pid         = 294259,
+                                                   .appName     = "pw-play",
+                                                   .binary      = "pw-cat",
+                                                   .appId       = "",
+                                                   .mediaName   = "hwv-silence-test",
+                                                   .x11Xid      = std::nullopt,
+                                                   .activeSince = STARTED};
     expect(reader.audibleStreams() == std::vector{SPOTIFY, PW_PLAY},
                                  "native stream did not take its PID and binary from the client object");
+    expect(reader.feed(PW_PLAY_STARTED, STARTED + 1s) == false,
+                                 "an update to a running stream changed its start time");
+    std::string idle(PW_PLAY_STARTED);
+    idle.replace(idle.find("running"), 7, "idle");
+    expect(reader.feed(idle, STARTED + 2s) == true, "idle stream remained active");
+    expect(reader.feed(PW_PLAY_STARTED, STARTED + 3s) == true &&
+                                     reader.audibleStreams().back().activeSince == STARTED + 3s,
+                                 "a reused stream kept its old start time");
 
     expect(reader.feed(PW_PLAY_REMOVED) == true, "removal record did not change the streams");
     expect(reader.audibleStreams() == std::vector{SPOTIFY}, "removed node is still audible");

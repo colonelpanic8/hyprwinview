@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "source.hpp"
+
 // Ties audible streams to windows. Pure: callers supply every piece of evidence in a snapshot.
 namespace Audio {
     using Pid = int32_t;
@@ -19,16 +21,18 @@ namespace Audio {
         Pid                     pid = 0; // 0 = unknown
         std::string             appName, binary, appId, mediaName;
         std::optional<uint32_t> x11Xid;
+        Clock::time_point       activeSince;
 
         bool                    operator==(const SStream&) const = default;
     };
 
-    // Playing sessions only.
+    // Only sessions with a known playback state. A playing session has no inactiveSince.
     struct SMediaSession {
-        Pid         pid = 0;
-        std::string title;
+        Pid                              pid = 0;
+        std::string                      title;
+        std::optional<Clock::time_point> inactiveSince;
 
-        bool        operator==(const SMediaSession&) const = default;
+        bool                             operator==(const SMediaSession&) const = default;
     };
 
     struct SWindow {

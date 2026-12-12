@@ -18,7 +18,8 @@ namespace Audio {
     class CPwDumpReader {
       public:
         // Returns whether the audible streams changed.
-        std::expected<bool, std::string> feed(std::string_view bytes);
+        std::expected<bool, std::string> feed(std::string_view  bytes,
+                                              Clock::time_point now = Clock::now());
         const std::vector<SStream>&      audibleStreams() const;
         void                             clear();
 
@@ -30,14 +31,16 @@ namespace Audio {
 
       private:
         struct SNode {
-            SProps props;
-            bool   audible = false;
+            SProps            props;
+            bool              audible = false;
+            Clock::time_point activeSince;
         };
 
-        std::expected<void, std::string>     applyBatch(const std::string& json);
-        std::vector<SStream>                 computeStreams() const;
+        std::expected<void, std::string> applyBatch(const std::string& json, Clock::time_point now);
+        std::vector<SStream>             computeStreams() const;
 
-        std::string                          pending;
+        std::string                      pending;
+        bool                             initial = true;
         std::unordered_map<uint32_t, SNode>  nodes;
         std::unordered_map<uint32_t, SProps> clients;
         std::vector<SStream>                 streams;

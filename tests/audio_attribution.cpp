@@ -112,6 +112,60 @@ static void testChromeBackgroundTab() {
            "background tab audio did not mark every chrome window as app");
 }
 
+static void testChromePause() {
+    using namespace std::chrono_literals;
+    auto       snapshot   = chromeSnapshot();
+    auto&      player     = snapshot.sessions.emplace_back(CHROME_BROWSER, PLAYING_TITLE);
+    const auto indicators = [&] {
+        return Audio::indicatorsByWindow(Audio::attribute(snapshot, {}));
+    };
+    const Indicators PLAYING{{7, eIndicator::Window}};
+    expect(indicators() == PLAYING, "initial Chrome playback was not matched");
+
+    // Chrome leaves the PipeWire stream running after MPRIS reports Paused.
+    player.inactiveSince = Audio::Clock::time_point{} + 1s;
+    expect(indicators().empty(), "pausing promoted one playing tab to all browser windows");
+    player.title.clear();
+    expect(indicators().empty(), "clearing paused metadata brought back the app badges");
+
+    snapshot.sessions[0] = {.pid = CHROME_BROWSER, .title = PLAYING_TITLE};
+    expect(indicators() == PLAYING, "resume on the same stream did not restore its badge");
+}
+
+static void testPauseScope() {
+    using namespace std::chrono_literals;
+    auto       snapshot = chromeSnapshot();
+    const auto PAUSED   = Audio::Clock::time_point{} + 1s;
+    snapshot.sessions.push_back({.pid = PLAYERCTLD, .inactiveSince = PAUSED});
+    const auto indicators = [&] {
+        return Audio::indicatorsByWindow(Audio::attribute(snapshot, {}));
+    };
+    expect(indicators() == allChromeWindows(eIndicator::App), "unrelated pause suppressed audio");
+
+    snapshot.sessions[0].pid = CHROME_BROWSER;
+    snapshot.sessions.push_back({.pid = CHROME_BROWSER, .title = PLAYING_TITLE});
+    expect(indicators() == Indicators{{7, eIndicator::Window}},
+           "pause hid another playing session");
+    snapshot.sessions[1].title.clear();
+    expect(indicators() == allChromeWindows(eIndicator::App),
+           "untitled playback lost app fallback");
+    snapshot.sessions.pop_back();
+
+    SRules rules;
+    rules.fallback.disambiguate = std::vector<eDisambiguator>{};
+    expect(Audio::indicatorsByWindow(Audio::attribute(snapshot, rules)) ==
+               allChromeWindows(eIndicator::App),
+           "disabled media session matching still used pause evidence");
+
+    auto next = snapshot.streams.front();
+    next.id++;
+    next.activeSince = PAUSED + 1s;
+    snapshot.streams.push_back(next);
+    const auto RESULT = Audio::attribute(snapshot, {});
+    expect(RESULT[0].indicator == eIndicator::None && RESULT[1].indicator == eIndicator::App,
+           "an old pause suppressed a new stream from the same browser");
+}
+
 static void testAmbiguousNone() {
     auto snapshot = chromeSnapshot();
     snapshot.sessions.push_back({.pid = CHROME_BROWSER, .title = "Lofi hip hop radio"});
@@ -306,6 +360,8 @@ static void testStrongestIndicatorWins() {
 int main() {
     testChromeForegroundTab();
     testChromeBackgroundTab();
+    testChromePause();
+    testPauseScope();
     testAmbiguousNone();
     testPlayerctldSessionIgnored();
     testShortNeedleIgnored();

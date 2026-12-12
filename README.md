@@ -320,6 +320,12 @@ compositor:
    count, so `playerctld` is ignored. Titles shorter than 6 characters are
    ignored.
 
+Chrome can keep a PipeWire stream running for several seconds after pausing.
+When the matching media player reports a pause or stop and no other matching
+player is playing, that stream no longer triggers badges on every window.
+Resuming playback restores title matching. A stream that starts or becomes
+audible again after the pause is evaluated independently.
+
 Per-application rules are set with `configure_audio`, keyed by window class:
 
 ```lua
@@ -332,19 +338,19 @@ hl.plugin.hyprwinview.configure_audio({
 })
 ```
 
-`ignore = true` drops the application's streams. `disambiguate` lists the
-evidence used to pick one window; `"media_session"` is the only value today, and
-`{}` turns matching off. `ambiguous` says what happens when no window is picked:
-`"app"` marks all of the application's windows dimly, `"none"` marks nothing. An
-app rule overrides the `default` rule field by field. When an application's
-windows have several classes, the most common class with a rule decides. Each
+`ignore = true` drops the application's streams. `disambiguate` defaults to
+`{ "media_session" }`. Set it to `{}` to ignore both media titles and playback
+status. When the source window is unknown, `ambiguous = "app"` puts an outlined
+badge on each of the application's windows. Use `ambiguous = "none"` to hide
+those badges. An app rule overrides the `default` rule field by field.
+When windows have several classes, the most common class with a rule decides. Each
 call replaces all audio rules. Like key overrides, they reset on a successful
 configuration reload that no longer sets them, and a syntax error keeps them.
 
 Known gaps:
 
-- A tab playing in the background of its window does not match any title, so
-  every window of that browser gets the dim badge.
+- A tab playing in the background of its window may not match any title, so
+  by default every window of that browser gets the outlined badge.
 - Chrome exports one MPRIS player, so with two tabs playing only one is matched.
 - Picture-in-picture windows are not tied to their tab.
 - PWAs share the browser's PID, so their windows join the browser's.
