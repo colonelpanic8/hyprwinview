@@ -224,12 +224,14 @@ namespace {
     };
 
     struct SBadgeAnimation {
+        double scale          = 1.0;
         double innerWaveAlpha = 1.0;
         double outerWaveAlpha = 1.0;
         double pulseAlpha     = 0.0;
-        double pulseRadius    = 0.45;
+        double pulseRadius    = 0.0;
     };
 
+    constexpr double                 MAX_BADGE_SCALE        = 1.22;
     constexpr double                 PULSE_RING_GRID_RADIUS = 10.2;
 
     std::unique_ptr<CAudioIndicator> g_indicator;
@@ -322,17 +324,17 @@ namespace {
         return renderCairoTexture(std::max(sizePx * 2, 64), [&accent](cairo_t* cr) {
             constexpr double CENTER = 12.0;
             constexpr double TAU    = 2.0 * std::numbers::pi;
-            cairo_set_source_rgba(cr, accent.r, accent.g, accent.b, accent.a);
-            cairo_set_line_width(cr, 1.15);
             cairo_arc(cr, CENTER, CENTER, PULSE_RING_GRID_RADIUS, 0.0, TAU);
+            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.5 * accent.a);
+            cairo_set_line_width(cr, 2.3);
+            cairo_stroke_preserve(cr);
+            cairo_set_source_rgba(cr, accent.r, accent.g, accent.b, accent.a);
+            cairo_set_line_width(cr, 1.45);
             cairo_stroke(cr);
         });
     }
 
-    // A speaker on a disc, split into cached layers so animation needs no per-frame Cairo work. A
-    // window badge is a filled accent disc with two waves and a soft expanding pulse ring; an app
-    // badge, whose sound may come from another window of the same app, is an accent ring with a
-    // single gently breathing wave.
+    // Cache the speaker, waves and halo separately so animation only changes bounds and opacity.
     SBadgeTextures drawBadgeLayers(Audio::eIndicator indicator, int sizePx,
                                    const CHyprColor& accent) {
         SBadgeTextures layers;
@@ -350,35 +352,26 @@ namespace {
     }
 
     SBadgeAnimation badgeAnimation(Audio::eIndicator indicator, double elapsedSeconds) {
-        constexpr double PERIOD_SEC  = 1.8;
-        constexpr double INNER_PEAK  = 0.25;
-        constexpr double OUTER_PEAK  = 0.42;
-        constexpr double PULSE_START = 0.30;
-        constexpr double PULSE_END   = 0.92;
-        constexpr double FADE_IN_END = 0.14;
+        constexpr double PERIOD_SEC = 1.2;
+        const double     CYCLES     = elapsedSeconds / PERIOD_SEC;
+        const double     PHASE      = CYCLES - std::floor(CYCLES);
+        const double     BEAT       = waveLevel(PHASE - 0.18);
 
-        double           phase = std::fmod(elapsedSeconds, PERIOD_SEC) / PERIOD_SEC;
-        if (phase < 0.0)
-            phase += 1.0;
-
-        SBadgeAnimation anim;
+        SBadgeAnimation  anim;
         if (indicator != Audio::eIndicator::Window) {
-            anim.innerWaveAlpha = 0.48 + 0.52 * waveLevel(phase - INNER_PEAK);
+            anim.scale          = 1.0 + 0.12 * BEAT;
+            anim.innerWaveAlpha = 0.32 + 0.68 * BEAT;
             return anim;
         }
 
-        anim.innerWaveAlpha = 0.42 + 0.58 * waveLevel(phase - INNER_PEAK);
-        anim.outerWaveAlpha = 0.30 + 0.70 * waveLevel(phase - OUTER_PEAK);
+        anim.scale          = std::lerp(1.0, MAX_BADGE_SCALE, BEAT);
+        anim.innerWaveAlpha = 0.38 + 0.62 * waveLevel(PHASE - 0.08);
+        anim.outerWaveAlpha = 0.14 + 0.86 * waveLevel(PHASE - 0.28);
 
-        if (phase >= PULSE_START && phase < PULSE_END) {
-            const double PROGRESS = (phase - PULSE_START) / (PULSE_END - PULSE_START);
-            const double EASED    = 1.0 - std::pow(1.0 - PROGRESS, 3.0);
-            const double FADE_IN =
-                std::sin(std::numbers::pi * 0.5 * std::min(1.0, PROGRESS / FADE_IN_END));
-            const double FADE_OUT = (1.0 - PROGRESS) * (1.0 - PROGRESS);
-            anim.pulseRadius      = 0.45 + 0.27 * EASED;
-            anim.pulseAlpha       = 0.58 * FADE_IN * FADE_OUT;
-        }
+        // The halo emerges from behind the expanding disc and fades as the disc recedes.
+        const double EASED = PHASE * (2.0 - PHASE);
+        anim.pulseRadius   = 0.51 + 0.29 * EASED;
+        anim.pulseAlpha    = 0.95 * std::sin(std::numbers::pi * EASED);
         return anim;
     }
 
@@ -452,34 +445,34 @@ void Winview::drawAudioBadge(Render::CRenderContext& ctx, const PHLMONITOR& moni
     if (INDICATOR == Audio::eIndicator::None)
         return;
 
-    const double SCALE  = monitor->m_scale;
-    const int    SIZE   = std::max(1, scaledPx(*WinviewConfig::PAUDIOICONSIZE(), SCALE));
-    const auto   COLOR  = static_cast<uint64_t>(*WinviewConfig::PAUDIOICONCOLOR());
-    auto&        layers = g_badges[{SIZE, INDICATOR, COLOR}];
+    const double SCALE     = monitor->m_scale;
+    const int    SIZE      = std::max(1, scaledPx(*WinviewConfig::PAUDIOICONSIZE(), SCALE));
+    const auto   COLOR     = static_cast<uint64_t>(*WinviewConfig::PAUDIOICONCOLOR());
+    const bool   ANIMATE   = *WinviewConfig::PAUDIOICONANIMATE() != 0;
+    const int TEXTURE_SIZE = ANIMATE ? static_cast<int>(std::ceil(SIZE * MAX_BADGE_SCALE)) : SIZE;
+    auto&     layers       = g_badges[{TEXTURE_SIZE, INDICATOR, COLOR}];
     if (!layers.base)
-        layers = drawBadgeLayers(INDICATOR, SIZE, CHyprColor{COLOR});
+        layers = drawBadgeLayers(INDICATOR, TEXTURE_SIZE, CHyprColor{COLOR});
 
     const Vector2D    MARGIN{static_cast<double>(*WinviewConfig::PAPPICONMARGINX()),
                           static_cast<double>(*WinviewConfig::PAPPICONMARGINY())};
-    const CBox        BADGE = badgeBox(tilePx, SIZE, MARGIN * SCALE);
+    const CBox        ANCHOR = badgeBox(tilePx, SIZE, MARGIN * SCALE);
 
     static const auto ANIMATION_EPOCH = Time::steadyNow();
-    const auto        ANIM            = *WinviewConfig::PAUDIOICONANIMATE() != 0 ?
+    const auto        ANIM            = ANIMATE ?
                           badgeAnimation(INDICATOR,
                                          std::chrono::duration<double>(Time::steadyNow() - ANIMATION_EPOCH).count()) :
                           SBadgeAnimation{};
 
-    if (INDICATOR == Audio::eIndicator::Window && ANIM.pulseAlpha > 0.001 && layers.pulseRing) {
-        const double BOX_SIZE =
-            (ANIM.pulseRadius * static_cast<double>(SIZE)) / (PULSE_RING_GRID_RADIUS / 24.0);
-        const auto CENTER = BADGE.middle();
-        const CBox PULSE_BOX{CENTER.x - BOX_SIZE / 2.0, CENTER.y - BOX_SIZE / 2.0, BOX_SIZE,
-                             BOX_SIZE};
+    if (ANIM.pulseAlpha > 0.001 && layers.pulseRing) {
+        const CBox PULSE_BOX =
+            ANCHOR.copy().scaleFromCenter(ANIM.pulseRadius * 24.0 / PULSE_RING_GRID_RADIUS);
         Render::GL::g_pHyprOpenGL->renderTexture(
             ctx, layers.pulseRing, PULSE_BOX,
             {.damage = &damage, .a = static_cast<float>(alpha * ANIM.pulseAlpha)});
     }
 
+    const CBox BADGE = ANCHOR.copy().scaleFromCenter(ANIM.scale);
     Render::GL::g_pHyprOpenGL->renderTexture(ctx, layers.base, BADGE,
                                              {.damage = &damage, .a = static_cast<float>(alpha)});
     Render::GL::g_pHyprOpenGL->renderTexture(

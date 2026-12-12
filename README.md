@@ -285,10 +285,13 @@ playing sound. `audio_icon_size` (default `32`) and `audio_icon_position`
 (`"top left"`, `"top right"`, `"bottom left"`, or `"bottom right"`; default
 `"top right"`) place the badge in a corner of the tile, using the
 `app_icon_margin_x`/`app_icon_margin_y` margins. `audio_icon_color` (default
-`rgba(4ade80ff)`) sets its accent, and `audio_icon_animate` (default `1`)
-enables a subtle wave ripple and soft pulse ring. A filled disc means the sound
-was traced to that window. An outlined ring with a single wave means it came
-from that application but could not be narrowed to one of its windows.
+`rgba(4ade80ff)`) sets its accent.
+
+A filled disc means the sound was traced to that window. Every 1.2 seconds,
+the disc grows from its configured size, sends out a bright ring, and shrinks
+back. An outlined badge with one wave pulses more gently when the sound could
+only be traced to the application. Animation is on by default. Set
+`audio_icon_animate = 0` to keep both badges still at their configured size.
 
 The feature is off by default and runs nothing while off. Changing
 `show_audio_icon` at runtime starts or stops it immediately, so a keybind can
