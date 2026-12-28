@@ -21,6 +21,7 @@
 #include <hyprland/src/desktop/state/GlobalWindowController.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
@@ -54,9 +55,7 @@ using namespace WinviewConfig;
 using Winview::configStringOr;
 using Winview::trimmedLower;
 
-static constexpr uint64_t DEFAULT_BACKGROUND = PBACKGROUNDDefault;
-
-static std::string_view   windowTitleView(const PHLWINDOW& window) {
+static std::string_view windowTitleView(const PHLWINDOW& window) {
     if (!window)
         return {};
 
@@ -120,13 +119,7 @@ static CHyprColor multiplyAlpha(const CHyprColor& color, double alpha) {
 }
 
 static CHyprColor activeBackgroundColor() {
-    const auto BACKGROUND = static_cast<uint64_t>(*PBACKGROUND());
-    const auto BG_COL     = static_cast<uint64_t>(*PBG());
-
-    if (BACKGROUND == DEFAULT_BACKGROUND && BG_COL != DEFAULT_BACKGROUND)
-        return CHyprColor(BG_COL);
-
-    return CHyprColor(BACKGROUND);
+    return CHyprColor(static_cast<uint64_t>(*PBACKGROUND()));
 }
 
 static Vector2D iconAnchorFromPosition(const std::string& position) {
@@ -319,7 +312,14 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
         });
 
     mouseAxisHook = Event::bus()->m_events.input.mouse.axis.listen(
-        [](const IPointer::SAxisEvent&, Event::SCallbackInfo& info) { info.cancelled = true; });
+        [this](const IPointer::SAxisEvent& event, Event::SCallbackInfo& info) {
+            info.cancelled = true;
+            if (closing || event.axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
+                return;
+            const int STEPS = scrollStepper.step(event.delta);
+            if (STEPS != 0)
+                stepSelection(STEPS);
+        });
 
     auto refreshWindows = [this] {
         windowsDirty = true;
@@ -666,10 +666,21 @@ void CWindowOverview::drawBackground(Render::CRenderContext& ctx) {
     const auto HOVER_COLOR  = CHyprColor(*PHOVERBORDER());
     const auto BORDER_COLOR = CHyprColor(*PBORDER());
     for (const auto& preview : framePreviews) {
-        const auto& COLOR = preview.selected ? HOVER_COLOR : BORDER_COLOR;
-        Render::GL::g_pHyprOpenGL->renderRect(ctx, preview.tilePx.copy().expand(BORDER),
-                                              multiplyAlpha(COLOR, preview.visible),
-                                              {.damage = &fullDamage, .round = BORDER * 2});
+        const auto& COLOR  = preview.selected ? HOVER_COLOR : BORDER_COLOR;
+        const auto& TILE   = preview.tilePx;
+        const CBox  OUTER  = TILE.copy().expand(BORDER);
+        const auto  WIDTH  = preview.window->sizeAnimation()->value().x;
+        const auto  CORNER = std::min(
+            std::floor(std::min(TILE.w, TILE.h) / 2.0),
+            std::ceil(preview.window->presentation().rounding() * TILE.w / std::max(1.0, WIDTH)));
+
+        // Fill only the frame and the rounded corners, so the color does not show through
+        // fading or translucent windows.
+        CRegion frame{OUTER};
+        frame.subtract(CBox{TILE.x + CORNER, TILE.y, TILE.w - CORNER * 2, TILE.h});
+        frame.subtract(CBox{TILE.x, TILE.y + CORNER, TILE.w, TILE.h - CORNER * 2});
+        Render::GL::g_pHyprOpenGL->renderRect(ctx, OUTER, multiplyAlpha(COLOR, preview.visible),
+                                              {.damage = &frame, .round = BORDER * 2});
     }
 }
 
@@ -860,6 +871,18 @@ void CWindowOverview::moveSelection(int dx, int dy) {
         next = static_cast<int>(previews.size()) - 1;
 
     if (next != selectedIndex) {
+        selectedIndex     = next;
+        lastMousePosLocal = previews[selectedIndex].tileLogical.middle();
+        damage();
+    }
+}
+
+void CWindowOverview::stepSelection(int delta) {
+    if (previews.empty() || delta == 0)
+        return;
+
+    const int next = Winview::wrapIndex(selectedIndex, delta, static_cast<int>(previews.size()));
+    if (next >= 0 && next != selectedIndex) {
         selectedIndex     = next;
         lastMousePosLocal = previews[selectedIndex].tileLogical.middle();
         damage();

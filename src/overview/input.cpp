@@ -70,8 +70,7 @@ static Winview::SKeyBindings activeKeyBindings() {
             configured[i] = *KEY_SET_SETTINGS[i]();
     }
 
-    auto bindings = Winview::compileKeyBindings(
-        Winview::resolveKeySpecs(OVERRIDES, configured, *WinviewConfig::PKEYSGO()));
+    auto bindings = Winview::compileKeyBindings(Winview::resolveKeySpecs(OVERRIDES, configured));
     for (const auto& invalid : bindings.invalid)
         LOG(Log::WARN, "[hyprwinview] ignoring invalid key binding {}", invalid);
     return bindings;

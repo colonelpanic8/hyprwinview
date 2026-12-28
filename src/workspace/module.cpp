@@ -284,6 +284,9 @@ static void hook_render_texture(void* thisptr, CRenderContext& ctx, SP<Render::I
     data.damage     = &full_damage;
     data.clipRegion = {};
     data.a *= HTPassElement::scaled_alpha;
+    // Hyprland disables blending for opaque windows without knowing about scaled_alpha.
+    if (HTPassElement::scaled_alpha < 1.F)
+        Render::GL::g_pHyprOpenGL->blend(true);
     data.round                = ht_scaled_radius(data.round, render_modif.combinedScale());
     const CBox saved_clip_box = render_data.clipBox;
     render_data.clipBox       = HTPassElement::scaled_clip;

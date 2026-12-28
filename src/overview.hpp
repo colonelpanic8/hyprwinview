@@ -6,6 +6,7 @@
 #include "overview/animation.hpp"
 #include "overview/command.hpp"
 #include "overview/keys.hpp"
+#include "overview/scroll.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -72,6 +73,7 @@ class CWindowOverview {
     int                 hoveredIndex() const;
     void                focusWindow(const PHLWINDOW& window, bool bring, bool replaceInitial);
     void                moveSelection(int dx, int dy);
+    void                stepSelection(int delta);
     void                runSelected(bool bring, bool replaceInitial = false);
     void                runDefaultSelected();
     bool                handleKeyPress(const IKeyboard::SKeyEvent& event);
@@ -131,6 +133,7 @@ class CWindowOverview {
         std::chrono::milliseconds interval{};
     };
     std::optional<SKeyRepeat> keyRepeat;
+    Winview::CScrollStepper   scrollStepper;
     // While alive, keys that neither the overview nor a Hyprland bind used are kept from clients.
     // The seat still withholds the release of a key it gave to this after it is gone.
     SP<IKeyboardEventHandler>        clientKeyBlocker;

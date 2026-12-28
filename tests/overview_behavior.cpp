@@ -1,6 +1,7 @@
 #include "overview/text.hpp"
 #include "overview/filter.hpp"
 #include "overview/grouping.hpp"
+#include "overview/scroll.hpp"
 #include "workspace/layer.hpp"
 
 #include <cstdlib>
@@ -132,10 +133,51 @@ static void testLayerArguments() {
     expect(!HT::targetLayer("+1", 0, -1, true), "negative layers accepted");
 }
 
+static void testScrollSelection() {
+    using namespace std::chrono_literals;
+    Winview::CScrollStepper stepper;
+    const auto              t0 = Winview::CScrollStepper::Clock::now();
+
+    expect(stepper.step(15.0, t0) == 1, "single wheel notch did not step forward");
+    expect(stepper.step(-15.0, t0 + 10ms) == -1, "single wheel notch did not step backward");
+    expect(stepper.step(45.0, t0 + 20ms) == 3, "multi-notch scroll did not emit multiple steps");
+
+    // Fractional touchpad deltas accumulate across events and preserve remainders.
+    expect(stepper.step(6.0, t0 + 30ms) == 0, "small scroll stepped prematurely");
+    expect(stepper.step(6.0, t0 + 40ms) == 0, "sub-threshold scroll stepped prematurely");
+    expect(stepper.step(6.0, t0 + 50ms) == 1, "accumulated scroll did not step");
+    // 3.0 remainder carries over; 12.0 more reaches 15.0.
+    expect(stepper.step(12.0, t0 + 60ms) == 1, "scroll remainder was not preserved");
+
+    // Reversing direction clears the previous remainder.
+    expect(stepper.step(10.0, t0 + 70ms) == 0, "partial forward scroll stepped");
+    expect(stepper.step(-10.0, t0 + 80ms) == 0, "partial reverse scroll stepped");
+    expect(stepper.step(-5.0, t0 + 90ms) == -1, "reversed scroll did not accumulate cleanly");
+
+    // Inactivity timeout clears stale remainder.
+    expect(stepper.step(10.0, t0 + 100ms) == 0, "partial scroll before pause stepped");
+    expect(stepper.step(10.0, t0 + 500ms) == 0, "stale scroll remainder survived pause");
+    expect(stepper.step(5.0, t0 + 510ms) == 1, "fresh scroll after pause did not step");
+
+    // Non-finite and zero inputs are ignored.
+    expect(stepper.step(0.0, t0 + 520ms) == 0, "zero delta stepped");
+    expect(stepper.step(std::numeric_limits<double>::quiet_NaN(), t0 + 530ms) == 0,
+           "NaN delta stepped");
+    expect(stepper.step(std::numeric_limits<double>::infinity(), t0 + 540ms) == 0,
+           "infinite delta stepped");
+
+    expect(Winview::wrapIndex(0, 1, 4) == 1, "forward wrap failed");
+    expect(Winview::wrapIndex(3, 1, 4) == 0, "end wrap failed");
+    expect(Winview::wrapIndex(0, -1, 4) == 3, "backward wrap failed");
+    expect(Winview::wrapIndex(-1, 1, 4) == 1, "uninitialized selection wrap failed");
+    expect(Winview::wrapIndex(0, 1, 0) == -1, "empty list wrap did not return -1");
+}
+
 int main() {
     testFilterMatching();
     testFilterDeletion();
     testTitleElision();
+    testScrollSelection();
     expect(Winview::stableGroupOrder({}).empty(), "empty grouping is not empty");
     expect(Winview::stableGroupOrder({"B", "A", "B", "C", "A"}) ==
                std::vector<size_t>{0, 2, 1, 4, 3},

@@ -25,7 +25,7 @@ static Winview::SKeyBindings defaultBindings() {
         "d,l,right",
         "w,k,up",
         "s,j,down",
-        "",
+        "return,enter,space,g,f",
         "b,shift+return,shift+space",
         "shift+b",
         "escape,q",
@@ -38,8 +38,7 @@ static Winview::SKeyBindings defaultBindings() {
         "up,ctrl+p,ctrl+w,super+w",
         "down,ctrl+n,ctrl+s,super+s",
     };
-    return Winview::compileKeyBindings(
-        Winview::resolveKeySpecs({}, configured, "return,enter,space,g,f"));
+    return Winview::compileKeyBindings(Winview::resolveKeySpecs({}, configured));
 }
 
 static void testKeyChords() {
@@ -66,7 +65,7 @@ static void testNavigationKeys() {
 
     expect(nav(XKB_KEY_h, 0) == EKeyAction::LEFT, "h did not move left");
     expect(nav(XKB_KEY_Return, 0) == EKeyAction::DEFAULT_ACTION,
-           "legacy keys_go fallback was not used");
+           "default_action did not match Return");
     expect(nav(XKB_KEY_B, Winview::MOD_SHIFT) == EKeyAction::BRING_REPLACE,
            "shift+b did not bring-replace");
     expect(nav(XKB_KEY_b, 0) == EKeyAction::BRING, "b did not bring");
@@ -190,18 +189,18 @@ static void testKeyOverrideReloads() {
 static void testKeyOverrides() {
     Winview::KeySetArray<std::string> configured;
     configured[static_cast<size_t>(EKeySet::CLOSE)]          = "x";
-    configured[static_cast<size_t>(EKeySet::DEFAULT_ACTION)] = "";
+    configured[static_cast<size_t>(EKeySet::DEFAULT_ACTION)] = "g";
 
     Winview::KeyOverrides overrides;
     overrides[static_cast<size_t>(EKeySet::LEFT)] = std::vector<std::string>{"y"};
 
-    const auto SPECS = Winview::resolveKeySpecs(overrides, configured, "g");
+    const auto SPECS = Winview::resolveKeySpecs(overrides, configured);
     expect(SPECS[static_cast<size_t>(EKeySet::LEFT)] == std::vector<std::string>{"y"},
            "override was not applied");
     expect(SPECS[static_cast<size_t>(EKeySet::CLOSE)] == std::vector<std::string>{"x"},
-           "partial override dropped the configured keys_close");
+           "partial override dropped the configured keys.close");
     expect(SPECS[static_cast<size_t>(EKeySet::DEFAULT_ACTION)] == std::vector<std::string>{"g"},
-           "keys_go fallback was not used");
+           "configured keys.default_action was not kept");
 }
 
 static void testOverviewCommands() {

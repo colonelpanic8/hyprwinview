@@ -109,18 +109,13 @@ namespace Winview {
     }
 
     KeySpecs resolveKeySpecs(const KeyOverrides&             overrides,
-                             const KeySetArray<std::string>& configured,
-                             std::string_view                legacyDefaultAction) {
+                             const KeySetArray<std::string>& configured) {
         KeySpecs specs;
         for (std::size_t i = 0; i < KEY_SET_COUNT; ++i)
             if (const auto& override = overrides[i])
                 specs[i] = *override;
             else
                 specs[i] = splitKeyList(configured[i]);
-
-        constexpr auto DEFAULT_ACTION = static_cast<std::size_t>(EKeySet::DEFAULT_ACTION);
-        if (!overrides[DEFAULT_ACTION] && specs[DEFAULT_ACTION].empty())
-            specs[DEFAULT_ACTION] = splitKeyList(legacyDefaultAction);
 
         return specs;
     }

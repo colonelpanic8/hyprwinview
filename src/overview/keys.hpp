@@ -55,11 +55,9 @@ namespace Winview {
 
     std::vector<std::string> splitKeyList(std::string_view keys);
 
-    // `configured` holds the keys_* option strings. keys_default_action falls back to the legacy
-    // keys_go option when empty.
+    // `configured` holds the keys.* option strings.
     KeySpecs resolveKeySpecs(const KeyOverrides&             overrides,
-                             const KeySetArray<std::string>& configured,
-                             std::string_view                legacyDefaultAction);
+                             const KeySetArray<std::string>& configured);
 
     // Mirror Hyprland's HL_MODIFIER_* bits.
     inline constexpr std::uint32_t MOD_SHIFT = 1U << 0;

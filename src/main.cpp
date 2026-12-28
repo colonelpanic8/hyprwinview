@@ -15,7 +15,6 @@
 
 #include <stdexcept>
 #include <string>
-#include <string_view>
 
 #include "app_icon.hpp"
 #include "audio/indicator.hpp"
@@ -67,12 +66,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         throw std::runtime_error("[hyprwinview] Version mismatch");
     }
 
-#define REGISTER_SETTING(factory, valueType, name, key, legacy, description, initial)              \
+#define REGISTER_SETTING(factory, valueType, name, key, description, initial)                      \
     addConfigValue(                                                                                \
-        makeShared<Config::Values::factory>("plugin:hyprwinview:" key, description, initial));     \
-    if (std::string_view{legacy} != (key))                                                         \
-        addConfigValue(makeShared<Config::Values::factory>("plugin:hyprwinview:" legacy,           \
-                                                           "legacy alias of " key, initial));
+        makeShared<Config::Values::factory>("plugin:hyprwinview:" key, description, initial));
     WINVIEW_SETTINGS(REGISTER_SETTING)
 #undef REGISTER_SETTING
 
