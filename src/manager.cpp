@@ -12,6 +12,7 @@
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
 
+#include "config.hpp"
 #include "layout/grid.hpp"
 #include "overview.hpp"
 
@@ -21,16 +22,7 @@ HTManager::HTManager() {
 }
 
 PHTVIEW HTManager::get_view_from_monitor(PHLMONITOR monitor) {
-    if (monitor == nullptr)
-        return nullptr;
-    for (PHTVIEW view : views) {
-        if (view == nullptr)
-            continue;
-        if (view->get_monitor() != monitor)
-            continue;
-        return view;
-    }
-    return nullptr;
+    return monitor ? get_view_from_id(monitor->m_id) : nullptr;
 }
 
 PHTVIEW HTManager::get_view_from_cursor() {
@@ -52,7 +44,7 @@ PHTVIEW HTManager::get_view_from_id(VIEWID view_id) {
 PHLWINDOW HTManager::get_window_from_cursor(bool return_focused) {
     const PHLMONITOR cursor_monitor =
         State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
-    if (cursor_monitor == nullptr)
+    if (!cursor_monitor || !cursor_monitor->m_activeWorkspace)
         return nullptr;
 
     if (return_focused)
@@ -72,30 +64,25 @@ PHLWINDOW HTManager::get_window_from_cursor(bool return_focused) {
     }
 
     const WORKSPACEID ws_id = cursor_view->layout->get_ws_id_from_global(mouse_coords);
-    const PHLWORKSPACE hovered_workspace = find_workspace(ws_id);
+    const PHLWORKSPACE hovered_workspace = workspace_for_monitor(ws_id, cursor_monitor);
     if (hovered_workspace == nullptr)
         return nullptr;
 
     const Vector2D ws_coords = cursor_view->layout->global_to_local_ws_unscaled(mouse_coords, ws_id)
         + cursor_monitor->m_position;
 
-    const PHLWORKSPACEREF o_workspace = cursor_monitor->m_activeWorkspace;
-    cursor_monitor->changeWorkspace(hovered_workspace, true);
-
-    const PHLWINDOW hovered_window = Desktop::viewState()->hitTest().windowAt(
+    return Desktop::viewState()->hitTest().windowAtWorkspace(
         ws_coords,
-        Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING
+        hovered_workspace,
+        Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS
+            | Desktop::View::ALLOW_FLOATING
     );
-
-    if (o_workspace != nullptr)
-        cursor_monitor->changeWorkspace(o_workspace.lock(), true);
-
-    return hovered_window;
 }
 
 void HTManager::show_all_views() {
+    refresh_grid_caches_if_dirty();
     for (PHTVIEW view : views) {
-        if (view == nullptr)
+        if (!view || (view->active && !view->closing))
             continue;
         view->show();
     }
@@ -103,13 +90,14 @@ void HTManager::show_all_views() {
 
 void HTManager::hide_all_views() {
     for (PHTVIEW view : views) {
-        if (view == nullptr)
+        if (!view || !view->active || view->closing)
             continue;
         view->hide(false);
     }
 }
 
 void HTManager::show_cursor_view() {
+    refresh_grid_caches_if_dirty();
     const PHTVIEW view = get_view_from_cursor();
     if (view != nullptr)
         view->show();
@@ -119,10 +107,36 @@ void HTManager::reset() {
     swipe_state = HT_SWIPE_NONE;
     swipe_amt = 0.0;
     jump_pressed_keys.clear();
+    for (const auto& view : views)
+        if (view)
+            view->dismiss();
     views.clear();
+    mark_grid_caches_dirty();
+}
+
+static std::array<int, 3> gridDimensions() {
+    return {
+        HTConfig::positive_int("grid:cols"),
+        HTConfig::positive_int("grid:rows"),
+        HTConfig::positive_int("grid:layers")
+    };
+}
+
+void HTManager::mark_grid_caches_dirty() {
+    grid_caches_dirty = true;
+}
+
+void HTManager::refresh_grid_caches_if_dirty() {
+    if (grid_caches_dirty || grid_dimensions != gridDimensions())
+        refresh_all_grid_caches();
 }
 
 void HTManager::refresh_all_grid_caches() {
+    const auto dimensions = gridDimensions();
+    const bool resized = dimensions != grid_dimensions;
+    grid_dimensions = dimensions;
+    grid_caches_dirty = false;
+
     std::vector<HTLayoutGrid*> grids;
     grids.reserve(views.size());
     for (PHTVIEW view : views) {
@@ -148,13 +162,17 @@ void HTManager::refresh_all_grid_caches() {
     for (PHTVIEW view : views) {
         if (view == nullptr || view->layout == nullptr)
             continue;
-        if (view->active || view->navigating)
-            continue;
-        view->layout->init_position();
+        if (!view->active && !view->navigating)
+            view->layout->init_position();
+        else if (resized && view->active && !view->closing && swipe_state == HT_SWIPE_NONE
+                 && view->layout->layout_name() == "grid")
+            view->layout->on_show();
     }
 }
 
 void HTManager::remove_view_for_monitor_id(MONITORID mid) {
+    if (const auto view = get_view_from_id(mid))
+        view->dismiss();
     std::erase_if(views, [mid](const PHTVIEW& v) {
         return v == nullptr || v->monitor_id == mid;
     });
@@ -164,7 +182,7 @@ bool HTManager::has_active_view() {
     for (const auto& view : views) {
         if (view == nullptr)
             continue;
-        if (view->active)
+        if (view->active && !view->closing)
             return true;
     }
     return false;
@@ -174,5 +192,5 @@ bool HTManager::cursor_view_active() {
     const PHTVIEW view = get_view_from_cursor();
     if (view == nullptr)
         return false;
-    return view->active;
+    return view->active && !view->closing;
 }

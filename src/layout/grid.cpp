@@ -285,9 +285,9 @@ void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun o
         return;
 
     // prevent the thing from animating
-    if (const PHLWORKSPACE old_ws = find_workspace(old_id))
+    if (const auto old_ws = workspace_for_monitor(old_id, get_monitor()))
         old_ws->m_renderOffset->warp();
-    if (const PHLWORKSPACE new_ws = find_workspace(new_id))
+    if (const auto new_ws = workspace_for_monitor(new_id, get_monitor()))
         new_ws->m_renderOffset->warp();
 
     configure_animation();

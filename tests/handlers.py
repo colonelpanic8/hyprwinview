@@ -43,6 +43,10 @@ with tempfile.TemporaryDirectory(prefix="hyprtasking-tests-") as directory:
     source.write_text(
         (ROOT / "tests/handlers.inc").read_text()
         + "\n"
+        + function("src/manager.cpp", "bool HTManager::has_active_view(")
+        + "\n"
+        + function("src/overview.cpp", "void HTView::dismiss(")
+        + "\n"
         + function("src/overview.cpp", "void HTView::show(")
         + "\n"
         + function("src/overview.cpp", "void HTView::hide(")

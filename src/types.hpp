@@ -2,6 +2,7 @@
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/shared/workspace/WorkspaceRule.hpp>
+#include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
@@ -58,13 +59,22 @@ inline PHLWORKSPACE find_workspace(WORKSPACEID id) {
         .run();
 }
 
-inline PHLWORKSPACE create_workspace(WORKSPACEID id, PHLMONITOR monitor) {
-    if (id <= 0 || id > UINT32_MAX)
+inline PHLWORKSPACE workspace_for_monitor(WORKSPACEID id, PHLMONITOR monitor, bool create = false) {
+    if (!monitor || id <= 0 || id > UINT32_MAX)
         return nullptr;
-    return State::workspaceState()->createNumbered(
-        Workspace::SWorkspaceNumberedID((Workspace::WorkspaceIDContainer)id),
-        monitor
-    );
+
+    auto workspace = find_workspace(id);
+    if (!workspace && create) {
+        // createNumbered honors monitor rules even when a different monitor is passed.
+        const auto bound = Config::workspaceRuleMgr()->getBoundMonitorForWS(std::to_string(id));
+        if (bound && bound != monitor)
+            return nullptr;
+        workspace = State::workspaceState()->createNumbered(
+            Workspace::SWorkspaceNumberedID((Workspace::WorkspaceIDContainer)id),
+            monitor
+        );
+    }
+    return workspace && workspace->m_monitor == monitor ? workspace : nullptr;
 }
 
 inline WORKSPACEID rule_ws_id(const Config::CWorkspaceRule& rule) {

@@ -35,9 +35,10 @@ class HTView {
     PHLMONITOR get_monitor();
 
     void show(bool recalculate = true);
+    void dismiss();
     void hide(bool exit_on_mouse, std::optional<WORKSPACEID> target_workspace = std::nullopt);
 
-    void move_id(WORKSPACEID ws_id, bool move_window);
+    bool move_id(WORKSPACEID ws_id, bool move_window);
     // arg is up, down, left, right;
     void move(std::string arg, bool move_window);
 };

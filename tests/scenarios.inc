@@ -1,5 +1,6 @@
 int main() {
     HTManager manager;
+    ht_manager = &manager;
     auto view = std::make_shared<HTView>();
     auto other = std::make_shared<HTView>();
     manager.views = {view, other};
@@ -12,8 +13,15 @@ int main() {
             && other->layout->hides == 1,
         "jump must close all active views"
     );
+    check(!manager.has_active_view(), "closing views must allow immediate toggle reopen");
     view->show();
     check(view->active && !view->closing, "reopening during close must stay active");
+    other->dismiss();
+    other->layout->offset.warp();
+    check(
+        !other->active && !other->closing && manager.has_active_view(),
+        "dismissing another monitor must not cancel the reopened view"
+    );
     check(
         manager.on_key({KEY_2, WL_KEYBOARD_KEY_STATE_RELEASED}),
         "handled release must be consumed"

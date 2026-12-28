@@ -81,7 +81,7 @@ bool HTManager::start_window_drag() {
 
     const Vector2D mouse_coords = g_pInputManager->getMouseCoordsInternal();
     const WORKSPACEID workspace_id = cursor_view->layout->get_ws_id_from_global(mouse_coords);
-    PHLWORKSPACE cursor_workspace = find_workspace(workspace_id);
+    PHLWORKSPACE cursor_workspace = workspace_for_monitor(workspace_id, cursor_monitor);
 
     // If left click on non-workspace workspace, do nothing
     if (cursor_workspace == nullptr)
@@ -167,13 +167,14 @@ bool HTManager::end_window_drag() {
     const Vector2D mouse_coords = g_pInputManager->getMouseCoordsInternal();
     Vector2D use_mouse_coords = mouse_coords;
     const WORKSPACEID workspace_id = cursor_view->layout->get_ws_id_from_global(mouse_coords);
-    PHLWORKSPACE cursor_workspace = find_workspace(workspace_id);
+    PHLWORKSPACE cursor_workspace = workspace_for_monitor(workspace_id, cursor_monitor);
 
     // Release on empty dummy workspace, so create and switch to it
     if (cursor_workspace == nullptr && workspace_id != WORKSPACE_INVALID) {
-        cursor_workspace = create_workspace(workspace_id, cursor_monitor);
+        cursor_workspace = workspace_for_monitor(workspace_id, cursor_monitor, true);
     } else if (workspace_id == WORKSPACE_INVALID) {
-        cursor_workspace = dragged_window->m_workspace;
+        cursor_workspace =
+            workspace_for_monitor(get_ws_id(dragged_window->m_workspace), cursor_monitor);
         // Ensure that the mouse coords are snapped to inside the workspace box itself
         use_mouse_coords = cursor_view->layout->get_global_ws_box(get_ws_id(cursor_workspace))
                                .closestPoint(use_mouse_coords);
@@ -279,8 +280,8 @@ bool HTManager::exit_to_workspace() {
     if (!cursor_view->active || !cursor_view->layout->should_manage_mouse())
         return false;
 
-    for (PHTVIEW view : views) {
-        if (view == nullptr)
+    for (const auto& view : views) {
+        if (!view || !view->active || view->closing)
             continue;
         view->hide(true);
     }
@@ -355,7 +356,7 @@ bool HTManager::on_key(IKeyboard::SKeyEvent event) {
         return true;
 
     for (const PHTVIEW& view : views) {
-        if (view == nullptr || !view->active)
+        if (!view || !view->active || view->closing)
             continue;
         if (view == cursor_view)
             view->hide(false, *target);
@@ -380,6 +381,7 @@ bool HTManager::on_mouse_axis(double delta) {
 void HTManager::swipe_start() {
     swipe_state = HT_SWIPE_NONE;
     swipe_amt = 0.0;
+    refresh_grid_caches_if_dirty();
 }
 
 bool HTManager::swipe_update(IPointer::SSwipeUpdateEvent e) {
@@ -483,7 +485,8 @@ bool HTManager::swipe_end() {
         }
         case HT_SWIPE_MOVE: {
             const WORKSPACEID ws_id = cursor_view->layout->on_move_swipe_end();
-            cursor_view->move_id(ws_id, false);
+            if (!cursor_view->move_id(ws_id, false))
+                cursor_view->navigating = false;
             break;
         }
         case HT_SWIPE_NONE:

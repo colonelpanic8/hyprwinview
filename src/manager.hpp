@@ -4,6 +4,7 @@
 #include <hyprland/src/devices/IKeyboard.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <array>
 #include <unordered_set>
 
 #include "overview.hpp"
@@ -26,6 +27,8 @@ class HTManager {
     void hide_all_views();
     void show_cursor_view();
 
+    void mark_grid_caches_dirty();
+    void refresh_grid_caches_if_dirty();
     void refresh_all_grid_caches();
     void remove_view_for_monitor_id(MONITORID mid);
 
@@ -58,6 +61,8 @@ class HTManager {
     bool cursor_view_active();
 
   private:
+    bool grid_caches_dirty = true;
+    std::array<int, 3> grid_dimensions {};
     PHLWINDOWREF drag_window;
     Vector2D drag_window_size;
 };

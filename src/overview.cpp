@@ -40,16 +40,14 @@ void HTView::change_layout(const std::string& layout_name) {
     } else if (layout_name == "linear") {
         layout = makeShared<HTLayoutLinear>(monitor_id);
     } else {
-        fail_exit(
-            "Bad overview layout name {}, supported ones are 'grid' and 'linear'",
-            layout_name
-        );
+        Log::logger->log(ERR, "[Hyprtasking] Unknown layout '{}', using grid", layout_name);
+        layout = makeShared<HTLayoutGrid>(monitor_id);
     }
 }
 
 void HTView::do_exit_behavior(bool exit_on_mouse) {
     const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr) //???
+    if (monitor == nullptr)
         return;
 
     auto try_get_hover_id = [this, &monitor]() {
@@ -67,10 +65,7 @@ void HTView::do_exit_behavior(bool exit_on_mouse) {
     const WORKSPACEID ws_id = (exit_on_mouse || EXIT_ON_HOVERED)
         ? try_get_hover_id()
         : get_ws_id(monitor->m_activeWorkspace);
-    PHLWORKSPACE workspace = find_workspace(ws_id);
-
-    if (workspace == nullptr && ws_id != WORKSPACE_INVALID)
-        workspace = create_workspace(ws_id, monitor);
+    const auto workspace = workspace_for_monitor(ws_id, monitor, true);
     if (workspace == nullptr)
         return;
 
@@ -87,9 +82,8 @@ void HTView::show(bool recalculate) {
         return;
 
     transition.begin();
-    if (recalculate) {
+    if (recalculate && !closing)
         layout->init_position();
-    }
 
     // init_position may finish the previous close animation and run its callback.
     active = true;
@@ -103,18 +97,32 @@ void HTView::show(bool recalculate) {
     monitor->scheduleFrame();
 }
 
+void HTView::dismiss() {
+    if (!active && !navigating)
+        return;
+    transition.begin();
+    active = closing = navigating = false;
+    if (!ht_manager->has_active_view())
+        Pointer::Cursor::overrideController->unsetOverride(
+            Pointer::Cursor::CURSOR_OVERRIDE_UNKNOWN
+        );
+    if (const auto monitor = get_monitor()) {
+        g_pHyprRenderer->damageMonitor(monitor);
+        monitor->scheduleFrame();
+    }
+}
+
 void HTView::hide(bool exit_on_mouse, std::optional<WORKSPACEID> target_workspace) {
+    if (!active)
+        return;
     const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
+    if (!monitor || !monitor->m_activeWorkspace) {
+        dismiss();
         return;
-    const PHLWORKSPACE active_workspace = monitor->m_activeWorkspace;
-    if (active_workspace == nullptr)
-        return;
+    }
 
     if (target_workspace.has_value()) {
-        PHLWORKSPACE workspace = find_workspace(*target_workspace);
-        if (workspace == nullptr && *target_workspace != WORKSPACE_INVALID)
-            workspace = create_workspace(*target_workspace, monitor);
+        const auto workspace = workspace_for_monitor(*target_workspace, monitor, true);
         if (workspace == nullptr)
             return;
         monitor->changeWorkspace(workspace);
@@ -135,7 +143,10 @@ void HTView::hide(bool exit_on_mouse, std::optional<WORKSPACEID> target_workspac
         closing = false;
     });
 
-    Pointer::Cursor::overrideController->unsetOverride(Pointer::Cursor::CURSOR_OVERRIDE_UNKNOWN);
+    if (!ht_manager->has_active_view())
+        Pointer::Cursor::overrideController->unsetOverride(
+            Pointer::Cursor::CURSOR_OVERRIDE_UNKNOWN
+        );
 
     g_pHyprRenderer->damageMonitor(monitor);
     monitor->scheduleFrame();
@@ -152,31 +163,21 @@ void HTView::warp_window(Config::INTEGER warp, PHLWINDOW window) {
     }
 }
 
-void HTView::move_id(WORKSPACEID ws_id, bool move_window) {
-    navigating = false;
-    if (closing)
-        return;
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return;
+bool HTView::move_id(WORKSPACEID ws_id, bool move_window) {
+    const auto monitor = get_monitor();
+    if (closing || !monitor || !monitor->m_activeWorkspace)
+        return false;
     const PHLWORKSPACE active_workspace = monitor->m_activeWorkspace;
-    if (active_workspace == nullptr)
-        return;
+    const auto hovered_window = ht_manager->get_window_from_cursor();
+    if (move_window && (!hovered_window || hovered_window->m_monitor != monitor))
+        return false;
 
-    // FIXME: weird hovered window duplicate code
-    PHLWINDOW hovered_window = ht_manager->get_window_from_cursor();
-    bool should_move = true;
-    if (hovered_window == nullptr && move_window)
-        should_move = false;
-
-    PHLWORKSPACE other_workspace = find_workspace(ws_id);
-    if (other_workspace == nullptr && ws_id != WORKSPACE_INVALID)
-        other_workspace = create_workspace(ws_id, monitor);
-    if (other_workspace == nullptr)
-        return;
+    const auto other_workspace = workspace_for_monitor(ws_id, monitor, true);
+    if (!other_workspace)
+        return false;
 
     monitor->changeWorkspace(other_workspace);
-    if (move_window && should_move) {
+    if (move_window) {
         Desktop::globalWindowController()->moveWindowToWorkspace(hovered_window, other_workspace);
     }
     other_workspace->ready();
@@ -197,9 +198,11 @@ void HTView::move_id(WORKSPACEID ws_id, bool move_window) {
         if (transition.is_current(token))
             navigating = false;
     });
+    return true;
 }
 
 void HTView::move(std::string arg, bool move_window) {
+    ht_manager->refresh_grid_caches_if_dirty();
     const PHLMONITOR monitor = get_monitor();
     if (monitor == nullptr)
         return;

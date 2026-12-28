@@ -84,12 +84,8 @@ struct Monitor {
 
 using PHLMONITOR = std::shared_ptr<Monitor>;
 
-PHLWORKSPACE find_workspace(WORKSPACEID id) {
-    return id == 1 ? std::make_shared<Workspace>(id) : nullptr;
-}
-
-PHLWORKSPACE create_workspace(WORKSPACEID id, PHLMONITOR) {
-    return std::make_shared<Workspace>(id);
+PHLWORKSPACE workspace_for_monitor(WORKSPACEID id, PHLMONITOR monitor, bool create) {
+    return create && monitor && id > 0 ? std::make_shared<Workspace>(id) : nullptr;
 }
 
 struct Renderer {
@@ -152,6 +148,8 @@ struct HTView {
 
     void do_exit_behavior(bool) {}
 
+    void dismiss();
+
     void hide(bool exit_on_mouse, std::optional<WORKSPACEID> target_workspace = std::nullopt);
 };
 
@@ -165,8 +163,11 @@ struct HTManager {
         return views.front();
     }
 
+    bool has_active_view();
     bool on_key(IKeyboard::SKeyEvent event);
 };
+
+HTManager* ht_manager = nullptr;
 
 static void check(bool condition, const char* message) {
     if (!condition) {
