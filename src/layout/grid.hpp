@@ -5,6 +5,7 @@
 #include <unordered_set>
 
 #include "../types.hpp"
+#include "geometry.hpp"
 #include "grid_slots.hpp"
 #include "layout_base.hpp"
 #include "layer_scroll.hpp"
@@ -17,9 +18,10 @@ class HTLayoutGrid: public HTLayoutBase {
 
     // Survives workspace destruction so a slot stays sticky for an empty ws.
     std::unordered_map<WORKSPACEID, HTGridSlot> ws_slot_cache;
-    std::unordered_map<long long, WORKSPACEID> slot_ws_cache;
+    HTGridShape shape;
+    std::vector<WORKSPACEID> slot_ws_cache;
 
-    static long long pack_slot(int layer, int x, int y);
+    HTGeometry::GridMetrics compute_grid_metrics(PHLMONITOR monitor, HTViewStage stage) const;
     void configure_animation();
 
   public:

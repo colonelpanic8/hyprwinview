@@ -1,10 +1,40 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <hyprutils/math/Box.hpp>
 
 namespace HTGeometry {
 using Hyprutils::Math::CBox;
 using Hyprutils::Math::Vector2D;
+
+struct GridMetrics {
+    Vector2D origin;
+    Vector2D tile;
+    Vector2D gaps;
+
+    static GridMetrics opened(Vector2D size, int cols, int rows, double gap, bool use_aspect) {
+        if (size.x < 1 || size.y < 1 || cols < 1 || rows < 1)
+            return {};
+
+        Vector2D gaps {gap, use_aspect ? gap * size.y / size.x : gap};
+        if (!std::isfinite(gap) || gap < 0 || gaps.x * (cols + 1) >= size.x
+            || gaps.y * (rows + 1) >= size.y)
+            gaps = {};
+
+        const auto scale = std::min(
+            (size.x - gaps.x * (cols + 1)) / (size.x * cols),
+            (size.y - gaps.y * (rows + 1)) / (size.y * rows)
+        );
+        const auto tile = size * scale;
+        const auto extent = tile * Vector2D {cols, rows} + gaps * Vector2D {cols - 1, rows - 1};
+        return {(size - extent) / 2., tile, gaps};
+    }
+
+    CBox box_for(int x, int y) const {
+        return {origin + Vector2D {x, y} * (tile + gaps), tile};
+    }
+};
 
 inline Vector2D swipe_delta(Vector2D delta, double distance, Vector2D workspace_size) {
     return delta / distance * workspace_size;

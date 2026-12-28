@@ -57,17 +57,9 @@ HTLayoutGrid::HTLayoutGrid(VIEWID new_view_id) : HTLayoutBase(new_view_id) {
     init_position();
 }
 
-// Bit layout: [layer:24][y:20][x:20]. Used purely as an unordered_map key;
-// All three coordinates are bounded by MAX_GRID_DIMENSION.
-long long HTLayoutGrid::pack_slot(int layer, int x, int y) {
-    return ((long long)layer << 40) | ((long long)(uint32_t)y << 20) | (long long)(uint32_t)x;
-}
-
 WORKSPACEID HTLayoutGrid::slot_workspace(int layer, int x, int y) {
-    const auto it = slot_ws_cache.find(pack_slot(layer, x, y));
-    if (it == slot_ws_cache.end())
-        return WORKSPACE_INVALID;
-    return it->second;
+    const int index = shape.index({layer, x, y});
+    return index < 0 ? WORKSPACE_INVALID : slot_ws_cache[index];
 }
 
 void HTLayoutGrid::refresh_workspace_cache(
@@ -101,13 +93,13 @@ void HTLayoutGrid::refresh_workspace_cache(
             workspaces.local.push_back(id);
     }
 
-    const auto slots = workspaces.arrange(COLS, ROWS, LAYERS, ws_slot_cache);
+    shape = {COLS, ROWS, LAYERS};
+    slot_ws_cache = workspaces.arrange(shape, ws_slot_cache);
     ws_slot_cache.clear();
-    slot_ws_cache.clear();
-    for (int i = 0; i < static_cast<int>(slots.size()); ++i) {
+    ws_slot_cache.reserve(slot_ws_cache.size());
+    for (int i = 0; i < static_cast<int>(slot_ws_cache.size()); ++i) {
         const HTGridSlot slot {i / (ROWS * COLS), i % COLS, (i / COLS) % ROWS};
-        ws_slot_cache.emplace(slots[i], slot);
-        slot_ws_cache.emplace(pack_slot(slot.layer, slot.x, slot.y), slots[i]);
+        ws_slot_cache.emplace(slot_ws_cache[i], slot);
     }
     layer = std::clamp(layer, 0, LAYERS - 1);
 }
@@ -146,10 +138,9 @@ void HTLayoutGrid::on_move_swipe(Vector2D delta) {
         return;
 
     const float MOVE_DISTANCE = HTConfig::positive_float("gestures:move_distance");
-    const int ROWS = HTConfig::positive_int("grid:rows");
-    const int COLS = HTConfig::positive_int("grid:cols");
-    const CBox min_ws = calculate_ws_box(0, 0, HT_VIEW_CLOSED);
-    const CBox max_ws = calculate_ws_box(COLS - 1, ROWS - 1, HT_VIEW_CLOSED);
+    const auto metrics = compute_grid_metrics(monitor, HT_VIEW_CLOSED);
+    const CBox min_ws = metrics.box_for(0, 0);
+    const CBox max_ws = metrics.box_for(shape.cols - 1, shape.rows - 1);
 
     const Vector2D move_delta = HTGeometry::swipe_delta(delta, MOVE_DISTANCE, max_ws.size());
     Vector2D new_offset = offset->value() + move_delta;
@@ -327,74 +318,44 @@ void HTLayoutGrid::init_position() {
     scale->setValueAndWarp(1.f);
 }
 
+HTGeometry::GridMetrics
+HTLayoutGrid::compute_grid_metrics(PHLMONITOR monitor, HTViewStage stage) const {
+    if (!monitor || monitor->m_transformedSize.x < 1 || monitor->m_transformedSize.y < 1)
+        return {};
+
+    auto metrics = HTGeometry::GridMetrics::opened(
+        monitor->m_transformedSize,
+        shape.cols,
+        shape.rows,
+        HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale,
+        HTConfig::value<Config::INTEGER>("grid:gaps_use_aspect_ratio")
+    );
+    if (stage == HT_VIEW_CLOSED)
+        metrics.tile = monitor->m_transformedSize;
+    else if (stage == HT_VIEW_ANIMATING) {
+        metrics.origin += offset->value();
+        metrics.tile = monitor->m_transformedSize * scale->value();
+    }
+    return metrics;
+}
+
 CBox HTLayoutGrid::calculate_ws_box(int x, int y, HTViewStage stage) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return {};
-
-    // Monitor may not have its final size yet during connect/reconnect
-    if (monitor->m_transformedSize.x < 1 || monitor->m_transformedSize.y < 1)
-        return {};
-
-    const int ROWS = HTConfig::positive_int("grid:rows");
-    const int COLS = HTConfig::positive_int("grid:cols");
-    const int GAPS_USE_ASPECT_RATIO = HTConfig::value<Config::INTEGER>("grid:gaps_use_aspect_ratio");
-    const float GAP_SIZE = HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale;
-    Vector2D gaps = {
-        GAP_SIZE,
-        GAPS_USE_ASPECT_RATIO
-            ? GAP_SIZE * monitor->m_transformedSize.y / monitor->m_transformedSize.x
-            : GAP_SIZE
-    };
-
-    if (!std::isfinite(GAP_SIZE) || GAP_SIZE < 0
-        || gaps.x * (COLS + 1) >= monitor->m_transformedSize.x
-        || gaps.y * (ROWS + 1) >= monitor->m_transformedSize.y)
-        gaps = {};
-
-    double render_x = (monitor->m_transformedSize.x - gaps.x * (COLS + 1)) / COLS;
-    double render_y = (monitor->m_transformedSize.y - gaps.y * (ROWS + 1)) / ROWS;
-    const double mon_aspect = monitor->m_transformedSize.x / monitor->m_transformedSize.y;
-    Vector2D start_offset {};
-
-    // make correct aspect ratio
-    if (render_y * mon_aspect > render_x) {
-        start_offset.y = (render_y - render_x / mon_aspect) * ROWS / 2.f;
-        render_y = render_x / mon_aspect;
-    } else if (render_x / mon_aspect > render_y) {
-        start_offset.x = (render_x - render_y * mon_aspect) * COLS / 2.f;
-        render_x = render_y * mon_aspect;
-    }
-
-    float use_scale = scale->value();
-    Vector2D use_offset = offset->value();
-    if (stage == HT_VIEW_CLOSED) {
-        use_scale = 1;
-        use_offset = Vector2D {0, 0};
-    } else if (stage == HT_VIEW_OPENED) {
-        use_scale = render_x / monitor->m_transformedSize.x;
-        use_offset = Vector2D {0, 0};
-    }
-
-    const Vector2D ws_sz = monitor->m_transformedSize * use_scale;
-    return CBox {Vector2D {x, y} * (ws_sz + gaps) + gaps + use_offset + start_offset, ws_sz};
-};
+    return compute_grid_metrics(get_monitor(), stage).box_for(x, y);
+}
 
 void HTLayoutGrid::build_overview_layout(HTViewStage stage) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
+    const auto metrics = compute_grid_metrics(get_monitor(), stage);
+    overview_layout.clear();
+    if (metrics.tile.x <= 0 || metrics.tile.y <= 0)
         return;
 
-    const int ROWS = HTConfig::positive_int("grid:rows");
-    const int COLS = HTConfig::positive_int("grid:cols");
-
-    overview_layout.clear();
-    for (int y = 0; y < ROWS; y++) {
-        for (int x = 0; x < COLS; x++) {
+    overview_layout.reserve(shape.rows * shape.cols);
+    for (int y = 0; y < shape.rows; y++) {
+        for (int x = 0; x < shape.cols; x++) {
             const WORKSPACEID ws_id = slot_workspace(layer, x, y);
             if (ws_id == WORKSPACE_INVALID)
                 continue;
-            CBox ws_box = calculate_ws_box(x, y, stage);
+            CBox ws_box = metrics.box_for(x, y);
             // renderWorkspace checks the tile's aspect ratio before applying its scale.
             ws_box.x = std::round(ws_box.x);
             ws_box.y = std::round(ws_box.y);

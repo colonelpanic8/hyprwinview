@@ -6,6 +6,26 @@
 using namespace HTGeometry;
 
 int main() {
+    for (const auto size : {Vector2D {1920, 1080}, Vector2D {800, 1280}}) {
+        for (bool aspect : {false, true}) {
+            const auto grid = GridMetrics::opened(size, 3, 2, 10., aspect);
+            const auto last = grid.box_for(2, 1);
+            const auto padding = size - last.pos() - last.size();
+            if (padding.distanceSq(grid.origin) > 1e-8 || grid.origin.x < 9.99
+                || grid.origin.y < grid.gaps.y - 1e-8
+                || std::abs(last.w / last.h - size.x / size.y) > 1e-8) {
+                std::cerr << "Grid is skewed or off-center on a non-square output\n";
+                return 1;
+            }
+        }
+    }
+    const auto small = GridMetrics::opened({640, 360}, 4, 4, 200., false);
+    if (small.gaps != Vector2D {} || small.tile != Vector2D {160, 90}
+        || !GridMetrics::opened({0, 0}, 2, 3, 0, true).box_for(0, 0).empty()) {
+        std::cerr << "Oversized gaps and unavailable monitors must not produce invalid tiles\n";
+        return 1;
+    }
+
     if (swipe_delta({75, -150}, 300, {1920, 1080}) != Vector2D {480, -540}
         || swipe_delta({75, -150}, 300, {800, 1280}) != Vector2D {200, -640}) {
         std::cerr << "Swipe distance must use each axis independently\n";

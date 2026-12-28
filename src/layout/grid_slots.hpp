@@ -13,6 +13,19 @@ struct HTGridSlot {
     int y;
 };
 
+struct HTGridShape {
+    int cols = 0;
+    int rows = 0;
+    int layers = 0;
+
+    int index(HTGridSlot slot) const {
+        const auto [layer, x, y] = slot;
+        if (layer < 0 || layer >= layers || x < 0 || x >= cols || y < 0 || y >= rows)
+            return -1;
+        return (layer * rows + y) * cols + x;
+    }
+};
+
 struct HTGridWorkspaces {
     std::unordered_set<int64_t> unavailable;
     std::vector<int64_t> bound;
@@ -29,8 +42,8 @@ struct HTGridWorkspaces {
     }
 
     std::vector<int64_t>
-    arrange(int cols, int rows, int layers, const std::unordered_map<int64_t, HTGridSlot>& prior) {
-        std::vector<int64_t> slots(cols * rows * layers);
+    arrange(HTGridShape shape, const std::unordered_map<int64_t, HTGridSlot>& prior) {
+        std::vector<int64_t> slots(shape.cols * shape.rows * shape.layers);
         std::unordered_set<int64_t> placed;
         size_t cursor = 0;
         auto next = [&](int64_t id) {
@@ -53,10 +66,10 @@ struct HTGridWorkspaces {
             const auto it = prior.find(id);
             if (it == prior.end() || placed.contains(id))
                 continue;
-            const auto [layer, x, y] = it->second;
-            if (layer >= layers || x >= cols || y >= rows)
+            const int index = shape.index(it->second);
+            if (index < 0)
                 continue;
-            auto& slot = slots[(layer * rows + y) * cols + x];
+            auto& slot = slots[index];
             if (slot == 0) {
                 slot = id;
                 placed.insert(id);
