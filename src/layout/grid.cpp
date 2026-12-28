@@ -1,4 +1,5 @@
 #include "grid.hpp"
+#include "geometry.hpp"
 
 #include <algorithm>
 #include <unordered_set>
@@ -159,12 +160,7 @@ void HTLayoutGrid::on_move_swipe(Vector2D delta) {
     const CBox min_ws = calculate_ws_box(0, 0, HT_VIEW_CLOSED);
     const CBox max_ws = calculate_ws_box(COLS - 1, ROWS - 1, HT_VIEW_CLOSED);
 
-    // Scale each axis by the workspace dimension it travels over. Using the
-    // width for both axes makes vertical swipes 16:9 faster than horizontal.
-    const Vector2D move_delta = {
-        delta.x / MOVE_DISTANCE * max_ws.w,
-        delta.y / MOVE_DISTANCE * max_ws.h
-    };
+    const Vector2D move_delta = HTGeometry::swipe_delta(delta, MOVE_DISTANCE, max_ws.size());
     Vector2D new_offset = offset->value() + move_delta;
     new_offset = new_offset.clamp(Vector2D {-max_ws.x, -max_ws.y}, Vector2D {-min_ws.x, -min_ws.y});
 
@@ -195,13 +191,16 @@ void HTLayoutGrid::close_open_lerp(float perc) {
     if (monitor == nullptr)
         return;
 
-    double open_scale =
-        calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x; // 1 / ROWS
-    Vector2D open_pos = {0, 0};
-
     build_overview_layout(HT_VIEW_CLOSED);
-    double close_scale = 1.;
-    Vector2D close_pos = -overview_layout[get_ws_id(monitor->m_activeWorkspace)].box.pos();
+    const auto it = overview_layout.find(get_ws_id(monitor->m_activeWorkspace));
+    if (it == overview_layout.end() || it->second.box.empty())
+        return;
+
+    const double open_scale =
+        calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x;
+    const Vector2D open_pos = {0, 0};
+    const double close_scale = 1.;
+    const Vector2D close_pos = -it->second.box.pos();
 
     double new_scale = std::lerp(close_scale, open_scale, perc);
     Vector2D new_pos = Vector2D {
@@ -246,7 +245,10 @@ void HTLayoutGrid::on_show(CallbackFun on_complete) {
         return;
 
     configure_animation();
-    *scale = calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x;
+    const auto tile = calculate_ws_box(0, 0, HT_VIEW_OPENED);
+    if (tile.empty())
+        return;
+    *scale = tile.w / monitor->m_transformedSize.x;
     // Offset for the whole grid of workspaces
     *offset = {0, 0};
 }
@@ -267,9 +269,9 @@ void HTLayoutGrid::on_hide(CallbackFun on_complete) {
 
     configure_animation();
     build_overview_layout(HT_VIEW_CLOSED);
+    const auto it = overview_layout.find(get_ws_id(monitor->m_activeWorkspace));
     *scale = 1.;
-    // End workspace to end up on
-    *offset = -overview_layout[get_ws_id(monitor->m_activeWorkspace)].box.pos();
+    *offset = it == overview_layout.end() ? Vector2D {} : -it->second.box.pos();
 }
 
 void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun on_complete) {
@@ -290,9 +292,11 @@ void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun o
 
     configure_animation();
     build_overview_layout(HT_VIEW_CLOSED);
+    const auto it = overview_layout.find(new_id);
+    if (it == overview_layout.end())
+        return;
     *scale = 1.;
-    // Target workspace to animate to
-    *offset = -overview_layout[new_id].box.pos();
+    *offset = -it->second.box.pos();
 }
 
 bool HTLayoutGrid::should_render_window(PHLWINDOW window) {
@@ -361,16 +365,17 @@ CBox HTLayoutGrid::calculate_ws_box(int x, int y, HTViewStage stage) {
     const int COLS = HTConfig::positive_int("grid:cols");
     const int GAPS_USE_ASPECT_RATIO = HTConfig::value<Config::INTEGER>("grid:gaps_use_aspect_ratio");
     const float GAP_SIZE = HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale;
-    const Vector2D gaps = {
+    Vector2D gaps = {
         GAP_SIZE,
         GAPS_USE_ASPECT_RATIO
             ? GAP_SIZE * monitor->m_transformedSize.y / monitor->m_transformedSize.x
             : GAP_SIZE
     };
 
-    if (GAP_SIZE > std::min(monitor->m_transformedSize.x, monitor->m_transformedSize.y)
-        || GAP_SIZE < 0)
-        return {};
+    if (!std::isfinite(GAP_SIZE) || GAP_SIZE < 0
+        || gaps.x * (COLS + 1) >= monitor->m_transformedSize.x
+        || gaps.y * (ROWS + 1) >= monitor->m_transformedSize.y)
+        gaps = {};
 
     double render_x = (monitor->m_transformedSize.x - gaps.x * (COLS + 1)) / COLS;
     double render_y = (monitor->m_transformedSize.y - gaps.y * (ROWS + 1)) / ROWS;
@@ -415,7 +420,9 @@ void HTLayoutGrid::build_overview_layout(HTViewStage stage) {
             if (ws_id == WORKSPACE_INVALID)
                 continue;
             CBox ws_box = calculate_ws_box(x, y, stage);
-            ws_box.round();
+            // renderWorkspace checks the tile's aspect ratio before applying its scale.
+            ws_box.x = std::round(ws_box.x);
+            ws_box.y = std::round(ws_box.y);
             overview_layout[ws_id] = HTWorkspace {x, y, ws_box};
         }
     }

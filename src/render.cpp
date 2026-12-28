@@ -19,7 +19,8 @@
 #include "types.hpp"
 
 using namespace Render;
-// Note: box is relative to (0, 0), not monitor
+
+// The preview box is in global logical coordinates.
 void render_window_at_box(
     CRenderContext& ctx,
     PHLWINDOW window,
@@ -27,7 +28,8 @@ void render_window_at_box(
     const Time::steady_tp& time,
     CBox box
 ) {
-    if (!window || !monitor)
+    if (!window || !window->mapped() || !monitor || box.empty()
+        || window->sizeAnimation()->value().x <= 0)
         return;
 
     // renderWindow sends a window with active transformers (wobble, motion blur) through a
@@ -41,9 +43,9 @@ void render_window_at_box(
     box.y -= monitor->m_position.y;
 
     const float scale = box.w / window->sizeAnimation()->value().x;
-    const Vector2D transform =
-        (monitor->m_position - window->positionAnimation()->value() + box.pos() / scale)
-        * monitor->m_scale;
+    // ignorePosition avoids inheriting the workspace's slide offset during a drag.
+    const auto presentation = window->presentation().renderPresentation();
+    const Vector2D transform = (box.pos() / scale - presentation.floatingOffset) * monitor->m_scale;
 
     SRenderModifData data {};
     data.modifs.push_back({SRenderModifData::eRenderModifType::RMOD_TYPE_TRANSLATE, transform});
@@ -59,11 +61,11 @@ void render_window_at_box(
         ctx,
         window,
         monitor,
-        window->presentation().renderPresentation(),
+        presentation,
         time,
         true,
         RENDER_PASS_MAIN,
-        false,
+        true,
         true
     );
 
@@ -82,14 +84,12 @@ void render_workspace_at_box(
     const Time::steady_tp& time,
     CBox box
 ) {
-    if (!monitor)
+    if (!monitor || box.empty() || monitor->m_transformedSize.x <= 0)
         return;
+    if (workspace && workspace->m_monitor != monitor)
+        workspace.reset();
 
-    // renderWorkspace derives scale = box.w / pixelSize and translate = box.pos, and
-    // applies the translate BEFORE the scale, so pre-divide the position by the scale.
-    // Geometry is in pixel (untransformed) space, so swap w/h for rotated monitors.
-    // renderWorkspace in Hyprland 0.57+ expects geometry in transformed space
-    // (m_transformedSize) and applies translate BEFORE scale, so pre-divide pos by scale.
+    // Hyprland 0.57 expects output-oriented pixels and scales after translating.
     const float ws_scale = box.w / monitor->m_transformedSize.x;
     CBox render_box = {box.pos() / ws_scale, box.size()};
 

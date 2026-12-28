@@ -218,8 +218,11 @@ void HTView::move(std::string arg, bool move_window) {
     } else {
         layout->build_overview_layout(HT_VIEW_CLOSED);
     }
-    const auto ws_layout = layout->overview_layout[source_ws_id];
-    const WORKSPACEID id = layout->get_ws_id_in_direction(ws_layout.x, ws_layout.y, arg);
+    const auto source = layout->overview_layout.find(source_ws_id);
+    if (source == layout->overview_layout.end())
+        return;
+    const auto& tile = source->second;
+    const WORKSPACEID id = layout->get_ws_id_in_direction(tile.x, tile.y, arg);
 
     move_id(id, move_window);
 }

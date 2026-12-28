@@ -101,3 +101,8 @@ endif
 test('workspace-limits', executable('workspace-limits', 'tests/workspace_limits.cpp',
   build_by_default: false))
 test('grid-slots', executable('grid-slots', 'tests/grid_slots.cpp', build_by_default: false))
+
+if not get_option('local_include')
+  test('overview-geometry', executable('overview-geometry', 'tests/geometry.cc',
+    dependencies: hyprutils_dep, build_by_default: false))
+endif

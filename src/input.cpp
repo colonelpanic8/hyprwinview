@@ -14,6 +14,7 @@
 #include <hyprland/src/state/WorkspaceState.hpp>
 
 #include "config.hpp"
+#include "layout/geometry.hpp"
 #include "manager.hpp"
 #include "overview.hpp"
 
@@ -55,10 +56,13 @@ void HTManager::change_mouse_bind_mode(eMouseBindMode mode) {
 }
 
 float HTManager::drag_preview_scale(PHLWINDOW window, float layout_scale) {
-    const double width = window->getWindowMainSurfaceBox().w;
-    if (window != drag_window.lock() || drag_window_size.x <= 0 || width <= 0)
+    if (!window || window != drag_window.lock())
         return layout_scale;
-    return layout_scale * drag_window_size.x / width;
+    return HTGeometry::drag_scale(
+        layout_scale,
+        drag_window_size.x,
+        window->getWindowMainSurfaceBox().w
+    );
 }
 
 bool HTManager::start_window_drag() {
