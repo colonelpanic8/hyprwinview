@@ -77,6 +77,20 @@ int main() {
     view->layout->offset.warp();
     check(view->active && !view->closing, "retargeting without initialization ran a stale close");
 
+    other->show();
+    HTConfig::close_all = false;
+    check(
+        manager.exit_to_workspace() && view->closing && !other->closing,
+        "local mouse selection must leave the other view open"
+    );
+    HTConfig::close_all = true;
+    view->show();
+    check(
+        manager.exit_to_workspace() && view->closing && other->closing,
+        "default mouse selection must close both views"
+    );
+    check(!manager.exit_to_workspace(), "closing view must ignore repeated selection");
+
     auto context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     check(context != nullptr, "XKB context must initialize");
     xkb_rule_names names {};

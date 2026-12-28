@@ -277,11 +277,12 @@ bool HTManager::exit_to_workspace() {
     if (cursor_view == nullptr)
         return false;
 
-    if (!cursor_view->active || !cursor_view->layout->should_manage_mouse())
+    if (!cursor_view->active || cursor_view->closing || !cursor_view->layout->should_manage_mouse())
         return false;
 
+    const bool close_all = HTConfig::value<Config::INTEGER>("mouse_closes_all");
     for (const auto& view : views) {
-        if (!view || !view->active || view->closing)
+        if (!view || !view->active || view->closing || (!close_all && view != cursor_view))
             continue;
         view->hide(true);
     }

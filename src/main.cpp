@@ -113,11 +113,14 @@ DISPATCHER(toggle) {
             ht_manager->hide_all_views();
         else
             ht_manager->show_all_views();
-    } else if (arg == "cursor" || arg == "") {
-        if (ht_manager->cursor_view_active())
-            ht_manager->hide_all_views();
-        else
+    } else if (arg == "current" || arg == "cursor" || arg.empty()) {
+        const auto view = ht_manager->get_view_from_cursor();
+        if (!view || !view->active || view->closing)
             ht_manager->show_cursor_view();
+        else if (arg == "current")
+            view->hide(false);
+        else
+            ht_manager->hide_all_views();
     } else {
         return {.success = false, .error = "invalid arg: " + arg};
     }
@@ -718,6 +721,7 @@ static void init_config() {
     addConfigValue(CFloatValue, "gap_size", "gap size", 8.f);
 
     addConfigValue(CFloatValue, "border_size", "border size", 4.f);
+    addConfigValue(CIntValue, "mouse_closes_all", "mouse selection closes all overviews", 1);
     addConfigValue(CIntValue, "exit_on_hovered", "exit on hovered", 0);
     addConfigValue(CIntValue, "warp_on_move_window", "warp on move window", 1);
     addConfigValue(CIntValue, "close_overview_on_reload", "close overview on reload", 1);

@@ -296,10 +296,11 @@ plugin {
 
 ### Dispatchers
 
-- `hyprtasking:toggle [, ARG]` takes 1 optional argument that is either `cursor` or `all`
+- `hyprtasking:toggle [, ARG]` takes the optional argument `cursor`, `current`, or `all`
     - if the argument is `all`, then
         - if all overviews are hidden, then all overviews will be shown
         - otherwise all overviews will be hidden
+    - `current` opens or closes only the overview under the cursor
     - if the argument is `cursor` or no argument is given, then
         - if current monitor's overview is hidden, then it will be shown
         - otherwise all overviews will be hidden
@@ -341,6 +342,7 @@ All options are prefixed with `plugin:hyprtasking:`.
 | `bg_color` | `int` | The background color in `0xAARRGGBB`. The grid and the default strip are opaque. An explicitly configured color can make the linear strip translucent. | `0x000000FF` |
 | `gap_size` | `float` | The width in logical pixels of the gaps between workspaces | `8.f` |
 | `border_size` | `float` | The width in logical pixels of the borders around workspaces | `4.f` |
+| `mouse_closes_all` | `int` | Close all overviews after selecting with the mouse. Disable to close only the one under the cursor. | `true` |
 | `exit_on_hovered` | `int` | If true, hiding the workspace will exit to the hovered workspace instead of the active workspace. | `false` |
 | `warp_on_move_window` | `int` | Works the same as `cursor:warp_on_change_workspace` (see [wiki](https://wiki.hypr.land/Configuring/Variables/#cursor)) but with the `hyprtasking:movewindow` dispatcher. <br> `cursor:warp_on_change_workspace` works only with the `hyprtasking:move` dispatcher | `1` |
 | `close_overview_on_reload` | `int` | Whether to close the overview if its layout type did not change after a Hyprland config reload | `true` |

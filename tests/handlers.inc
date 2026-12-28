@@ -8,6 +8,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -30,9 +31,11 @@ using INTEGER = int;
 }
 
 namespace HTConfig {
+bool close_all = true;
+
 template<class T>
-T value(const char*) {
-    return 1;
+T value(std::string_view key) {
+    return key == "mouse_closes_all" ? close_all : 1;
 }
 } // namespace HTConfig
 
@@ -116,6 +119,10 @@ struct Layout {
         offset.setValueAndWarp(1.f);
     }
 
+    bool should_manage_mouse() const {
+        return true;
+    }
+
     int hides = 0;
 
     void on_hide(Hyprutils::Animation::CBaseAnimatedVariable::CallbackFun callback) {
@@ -164,6 +171,7 @@ struct HTManager {
     }
 
     bool has_active_view();
+    bool exit_to_workspace();
     bool on_key(IKeyboard::SKeyEvent event);
 };
 
