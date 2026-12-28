@@ -41,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix="portability-", dir=BUILD) as directory:
         check=True,
     )
     subprocess.run(
-        ["meson", "test", "-C", str(root / "build"), "--print-errorlogs"], check=True
+        ["meson", "test", "-C", str(root / "build"), "--print-errorlogs", "overview-handlers"],
+        check=True,
     )
     empty = root / "empty-xkb"
     empty.mkdir()

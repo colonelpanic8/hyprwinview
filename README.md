@@ -99,6 +99,22 @@ Then use `hyprctl plugin load` to load the absolute path to the `.so` file:
 hyprctl plugin load "$(realpath libhyprtasking.so)"
 ```
 
+### Development checks
+
+Run these from the repository root after configuring Meson. The native input
+fixture needs Python 3, pkg-config, xkbcommon, XKB layout data and hyprutils.
+Tests build separately from the plugin and do not load it into a compositor.
+
+```sh
+meson test -C build --print-errorlogs overview-handlers workspace-limits grid-slots \
+  overview-geometry tile-window-visibility radius-scale linear-metrics selection-outline layer-scroll
+python3 tests/portability.py
+```
+
+The flake also checks that the pinned Hyprland exports each hooked symbol.
+For example, on x86-64 Linux run
+`nix build .#hyprtasking .#checks.x86_64-linux.hyprland-hook-symbols`.
+
 ## Usage
 
 ### Opening Overview

@@ -98,22 +98,19 @@ if python.found() and not meson.is_cross_build() and not get_option('local_inclu
   )
 endif
 
-test('workspace-limits', executable('workspace-limits', 'tests/workspace_limits.cpp',
-  build_by_default: false))
-test('grid-slots', executable('grid-slots', 'tests/grid_slots.cpp', build_by_default: false))
+foreach name, source : {
+  'workspace-limits': 'tests/workspace_limits.cpp',
+  'grid-slots': 'tests/grid_slots.cpp',
+  'tile-window-visibility': 'tests/tile_window_visibility_test.cpp',
+  'radius-scale': 'tests/radius_scale_test.cpp',
+  'linear-metrics': 'tests/linear_metrics.cpp',
+  'selection-outline': 'tests/selection_outline_test.cc',
+  'layer-scroll': 'tests/layer_scroll.cpp',
+}
+  test(name, executable(name, source, cpp_args: ['-UNDEBUG'], build_by_default: false))
+endforeach
 
 if not get_option('local_include')
   test('overview-geometry', executable('overview-geometry', 'tests/geometry.cc',
     dependencies: hyprutils_dep, build_by_default: false))
 endif
-
-test('tile-window-visibility', executable('tile-window-visibility',
-  'tests/tile_window_visibility_test.cpp', build_by_default: false))
-test('radius-scale', executable('radius-scale', 'tests/radius_scale_test.cpp',
-  cpp_args: ['-UNDEBUG'], build_by_default: false))
-test('linear-metrics', executable('linear-metrics', 'tests/linear_metrics.cpp',
-  cpp_args: ['-UNDEBUG'], build_by_default: false))
-test('selection-outline', executable('selection-outline', 'tests/selection_outline_test.cc',
-  cpp_args: ['-UNDEBUG'], build_by_default: false))
-test('layer-scroll', executable('layer-scroll', 'tests/layer_scroll.cpp',
-  cpp_args: ['-UNDEBUG'], build_by_default: false))
