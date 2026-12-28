@@ -18,6 +18,7 @@ class HTLayoutGrid: public HTLayoutBase {
     std::unordered_map<long long, WORKSPACEID> slot_ws_cache;
 
     static long long pack_slot(int layer, int x, int y);
+    void configure_animation();
 
   public:
     HTLayoutGrid(VIEWID view_id);

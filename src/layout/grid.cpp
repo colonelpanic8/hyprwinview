@@ -31,18 +31,33 @@
 
 using Hyprutils::Utils::CScopeGuard;
 
+static SP<Hyprutils::Animation::SAnimationPropertyConfig> gridAnimationConfig() {
+    const auto enabled = HTConfig::value<Config::INTEGER>("grid:animation:enabled");
+    if (enabled < 0)
+        return Config::animationTree()->getAnimationPropertyConfig("workspaces");
+
+    static auto config = makeShared<Hyprutils::Animation::SAnimationPropertyConfig>();
+    config->overridden = true;
+    config->internalEnabled = enabled != 0;
+    config->internalSpeed = std::max(0.1f, HTConfig::value<Config::FLOAT>("grid:animation:speed"));
+    config->internalBezier = HTConfig::value<Config::STRING>("grid:animation:bezier");
+    config->internalStyle = "";
+    config->pValues = config;
+    return config;
+}
+
 HTLayoutGrid::HTLayoutGrid(VIEWID new_view_id) : HTLayoutBase(new_view_id) {
-    auto &anim_tree = Config::animationTree();
+    const auto animation_config = gridAnimationConfig();
     Animation::mgr()->createAnimation(
         {0, 0},
         offset,
-        anim_tree->getAnimationPropertyConfig("workspaces"),
+        animation_config,
         AVARDAMAGE_NONE
     );
     Animation::mgr()->createAnimation(
         1.f,
         scale,
-        anim_tree->getAnimationPropertyConfig("workspaces"),
+        animation_config,
         AVARDAMAGE_NONE
     );
 
@@ -200,31 +215,57 @@ void HTLayoutGrid::close_open_lerp(float perc) {
     offset->setValueAndWarp(new_pos);
 }
 
+void HTLayoutGrid::configure_animation() {
+    const auto config = gridAnimationConfig();
+    scale->setConfig(config);
+    offset->setConfig(config);
+
+    // Neither AVARDAMAGE_NONE variable has a compositor-owned damage target.
+    const auto schedule = [weak = PHLMONITORREF(get_monitor())](auto) {
+        if (const auto monitor = weak.lock()) {
+            g_pHyprRenderer->damageMonitor(monitor);
+            monitor->scheduleFrame();
+        }
+    };
+    offset->setUpdateCallback(schedule);
+    scale->setUpdateCallback(schedule);
+}
+
 void HTLayoutGrid::on_show(CallbackFun on_complete) {
     CScopeGuard x([this, &on_complete] {
-        if (on_complete != nullptr)
+        if (!on_complete)
+            return;
+        if (offset->isBeingAnimated())
             offset->setCallbackOnEnd(on_complete);
+        else
+            scale->setCallbackOnEnd(on_complete);
     });
 
     const PHLMONITOR monitor = get_monitor();
     if (monitor == nullptr)
         return;
 
-    *scale = calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x; // 1 / ROWS
+    configure_animation();
+    *scale = calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x;
     // Offset for the whole grid of workspaces
     *offset = {0, 0};
 }
 
 void HTLayoutGrid::on_hide(CallbackFun on_complete) {
     CScopeGuard x([this, &on_complete] {
-        if (on_complete != nullptr)
+        if (!on_complete)
+            return;
+        if (offset->isBeingAnimated())
             offset->setCallbackOnEnd(on_complete);
+        else
+            scale->setCallbackOnEnd(on_complete);
     });
 
     const PHLMONITOR monitor = get_monitor();
     if (monitor == nullptr)
         return;
 
+    configure_animation();
     build_overview_layout(HT_VIEW_CLOSED);
     *scale = 1.;
     // End workspace to end up on
@@ -247,6 +288,7 @@ void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun o
     if (const PHLWORKSPACE new_ws = find_workspace(new_id))
         new_ws->m_renderOffset->warp();
 
+    configure_animation();
     build_overview_layout(HT_VIEW_CLOSED);
     *scale = 1.;
     // Target workspace to animate to
@@ -366,9 +408,6 @@ void HTLayoutGrid::build_overview_layout(HTViewStage stage) {
     const int ROWS = HTConfig::positive_int("grid:rows");
     const int COLS = HTConfig::positive_int("grid:cols");
 
-    const PHLMONITOR last_monitor = Desktop::focusState()->monitor();
-    Desktop::focusState()->rawMonitorFocus(monitor);
-
     overview_layout.clear();
     for (int y = 0; y < ROWS; y++) {
         for (int x = 0; x < COLS; x++) {
@@ -380,9 +419,6 @@ void HTLayoutGrid::build_overview_layout(HTViewStage stage) {
             overview_layout[ws_id] = HTWorkspace {x, y, ws_box};
         }
     }
-
-    if (last_monitor != nullptr)
-        Desktop::focusState()->rawMonitorFocus(last_monitor);
 }
 
 // Render each visible workspace directly into its grid tile via a scaled
