@@ -9,20 +9,6 @@
 
 namespace Winview {
     namespace {
-        std::optional<std::string_view> rawString(lua_State* L, int index) {
-            if (lua_type(L, index) != LUA_TSTRING)
-                return std::nullopt;
-            std::size_t length = 0;
-            const auto* data   = lua_tolstring(L, index, &length);
-            return std::string_view(data, length);
-        }
-
-        std::optional<bool> rawBoolean(lua_State* L, int index) {
-            if (lua_type(L, index) != LUA_TBOOLEAN)
-                return std::nullopt;
-            return lua_toboolean(L, index) != 0;
-        }
-
         // Alias fields may both be present only when they agree. Table iteration order is
         // unspecified, so the error names the pair rather than whichever came second.
         bool setOnce(std::optional<bool>& slot, bool value) {
@@ -39,13 +25,13 @@ namespace Winview {
 
             lua_pushnil(L);
             while (lua_next(L, table) != 0) {
-                const auto KEY = rawString(L, -2);
+                const auto KEY = Lua::rawString(L, -2);
                 if (!KEY)
                     return std::unexpected("table keys must be strings");
 
                 const auto FIELD = *KEY;
                 if (FIELD == "action" || FIELD == "default_action") {
-                    const auto VALUE = rawString(L, -1);
+                    const auto VALUE = Lua::rawString(L, -1);
                     if (!VALUE)
                         return std::unexpected(std::format("field \"{}\" must be a string", FIELD));
 
@@ -65,7 +51,7 @@ namespace Winview {
                 } else if (FIELD == "exclude_current_workspace" ||
                            FIELD == "include_current_workspace" || FIELD == "filter_mode" ||
                            FIELD == "start_in_filter_mode") {
-                    const auto VALUE = rawBoolean(L, -1);
+                    const auto VALUE = Lua::rawBoolean(L, -1);
                     if (!VALUE)
                         return std::unexpected(
                             std::format("field \"{}\" must be a boolean", FIELD));
@@ -106,43 +92,21 @@ namespace Winview {
 
         std::expected<std::vector<std::string>, std::string> readKeyList(lua_State* L, int index,
                                                                          std::string_view field) {
-            if (const auto KEYS = rawString(L, index))
+            if (const auto KEYS = Lua::rawString(L, index))
                 return splitKeyList(*KEYS);
 
-            const auto ERROR =
-                std::format("field \"{}\" must be a string or an array of strings", field);
-            if (lua_type(L, index) != LUA_TTABLE)
-                return std::unexpected(ERROR);
-
-            const auto               LENGTH = lua_rawlen(L, index);
-            std::vector<std::string> keys;
-            keys.reserve(LENGTH);
-            for (lua_Unsigned i = 1; i <= LENGTH; ++i) {
-                lua_rawgeti(L, index, static_cast<lua_Integer>(i));
-                const auto KEY = rawString(L, -1);
-                if (!KEY)
-                    return std::unexpected(ERROR);
-                keys.emplace_back(*KEY);
-                lua_pop(L, 1);
-            }
-
-            lua_Unsigned entries = 0;
-            lua_pushnil(L);
-            while (lua_next(L, index) != 0) {
-                ++entries;
-                lua_pop(L, 1);
-            }
-            if (entries != LENGTH)
-                return std::unexpected(ERROR);
-
-            return keys;
+            auto keys = Lua::readStringArray(L, index);
+            if (!keys)
+                return std::unexpected(
+                    std::format("field \"{}\" must be a string or an array of strings", field));
+            return std::move(*keys);
         }
 
         std::expected<void, std::string> readKeyFields(lua_State* L, int table,
                                                        KeyOverrides& overrides, bool topLevel) {
             lua_pushnil(L);
             while (lua_next(L, table) != 0) {
-                const auto KEY = rawString(L, -2);
+                const auto KEY = Lua::rawString(L, -2);
                 if (!KEY)
                     return std::unexpected("table keys must be strings");
 
@@ -189,7 +153,7 @@ namespace Winview {
         constexpr std::string_view PREFIX = "hyprwinview.overview";
         index                             = lua_absindex(L, index);
 
-        if (const auto ARG = rawString(L, index))
+        if (const auto ARG = Lua::rawString(L, index))
             return withPrefix(PREFIX, parseOverviewCommand(*ARG));
 
         switch (lua_type(L, index)) {
