@@ -113,6 +113,8 @@ hyprctl plugin load "$(realpath libhyprtasking.so)"
 - Workspace Transitioning:
     - Open the overlay, then use **right click** to switch to a workspace
     - Use the directional dispatchers `hyprtasking:move` to switch to a workspace
+    - With `grid.scroll_layers` enabled, scroll vertically over the grid to change layers.
+      The open grid always consumes scrolling so it cannot reach windows underneath.
     - With `jump.enabled` enabled, press the label shown over a workspace to jump to it
       (`1`-`9`, `0`, then `a`-`z`). Set `jump.show_workspace_names` to display
       workspace names such as `A1` instead of the keyboard jump labels.
@@ -354,6 +356,7 @@ All options are prefixed with `plugin:hyprtasking:`.
 | `grid:cols` | `int` | The number of columns to display on the grid overlay | `3` |
 | `grid:loop` | `int` | When enabled, moving right at the far right of the grid will wrap around to the leftmost workspace, etc. | `false` |
 | `grid:layers` | `int` | The number of layers for grid layout, the third dimension | `1` |
+| `grid:scroll_layers` | `int` | Scroll vertically to switch layers in an open grid with multiple layers. | `false` |
 | `grid:loop_layers` | `int` | When enabled, moving back on the first layer will wrap around to the last layer. The reverse also works | `true` |
 | `grid:selection_outline` | `int` | Outline the selected workspace using its gaps, reserved areas, and rounding. Fullscreen tiles and tiles with small gaps use a thin inset line. | `false` |
 | `grid:selection_color` | `int` | Outline color in `0xAARRGGBB`. Use `0` to follow `general:col.active_border`. | `0` |

@@ -434,7 +434,23 @@ static void on_mouse_move(Vector2D c, Event::SCallbackInfo& info) {
 static void on_mouse_axis(IPointer::SAxisEvent e, Event::SCallbackInfo& info) {
     if (input_blocked(info))
         return;
-    info.cancelled = ht_manager->on_mouse_axis(e.delta);
+    const auto view = ht_manager->get_view_from_cursor();
+    if (!view || !view->active)
+        return;
+    if (view->layout->layout_name() != "grid") {
+        if (!view->closing)
+            info.cancelled = view->layout->on_mouse_axis(e.delta);
+        return;
+    }
+
+    // Do not scroll the client behind a grid, even when switching is disabled.
+    info.cancelled = true;
+    if (view->closing || e.axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
+        return;
+    ht_manager->refresh_grid_caches_if_dirty();
+    const auto step = static_cast<HTLayoutGrid*>(view->layout.get())->scroll_step(e.delta);
+    if (step)
+        change_layer(step > 0 ? "+1" : "-1", false);
 }
 
 static void on_swipe_begin(IPointer::SSwipeBeginEvent e, Event::SCallbackInfo& info) {
@@ -728,6 +744,7 @@ static void init_config() {
     addConfigValue(CIntValue, "grid:rows", "rows", 3);
     addConfigValue(CIntValue, "grid:cols", "cols", 3);
     addConfigValue(CIntValue, "grid:layers", "layers", 1);
+    addConfigValue(CIntValue, "grid:scroll_layers", "scroll to switch grid layers", 0);
     addConfigValue(CIntValue, "grid:loop_layers", "loop layers", 1);
     addConfigValue(CIntValue, "grid:loop", "loop", 0);
     addConfigValue(CIntValue, "grid:selection_outline", "outline the selected workspace", 0);

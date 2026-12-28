@@ -115,3 +115,5 @@ test('linear-metrics', executable('linear-metrics', 'tests/linear_metrics.cpp',
   cpp_args: ['-UNDEBUG'], build_by_default: false))
 test('selection-outline', executable('selection-outline', 'tests/selection_outline_test.cc',
   cpp_args: ['-UNDEBUG'], build_by_default: false))
+test('layer-scroll', executable('layer-scroll', 'tests/layer_scroll.cpp',
+  cpp_args: ['-UNDEBUG'], build_by_default: false))

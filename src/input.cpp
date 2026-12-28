@@ -370,14 +370,6 @@ bool HTManager::on_mouse_move() {
     return false;
 }
 
-bool HTManager::on_mouse_axis(double delta) {
-    const PHTVIEW cursor_view = get_view_from_cursor();
-    if (!cursor_view || !cursor_view->active || cursor_view->closing)
-        return false;
-
-    return cursor_view->layout->on_mouse_axis(delta);
-}
-
 void HTManager::swipe_start() {
     swipe_state = HT_SWIPE_NONE;
     swipe_amt = 0.0;

@@ -7,9 +7,11 @@
 #include "../types.hpp"
 #include "grid_slots.hpp"
 #include "layout_base.hpp"
+#include "layer_scroll.hpp"
 
 class HTLayoutGrid: public HTLayoutBase {
   private:
+    HTLayerScroll layer_scroll;
     PHLANIMVAR<float> scale;
     PHLANIMVAR<Vector2D> offset;
 
@@ -37,6 +39,7 @@ class HTLayoutGrid: public HTLayoutBase {
 
     virtual WORKSPACEID get_ws_id_in_direction(int x, int y, std::string& direction);
 
+    int scroll_step(double delta);
     virtual float drag_window_scale();
     virtual void init_position();
     virtual void build_overview_layout(HTViewStage stage);

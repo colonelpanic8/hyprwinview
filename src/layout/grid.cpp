@@ -232,6 +232,7 @@ void HTLayoutGrid::configure_animation() {
 }
 
 void HTLayoutGrid::on_show(CallbackFun on_complete) {
+    layer_scroll = {};
     CScopeGuard x([this, &on_complete] {
         if (!on_complete)
             return;
@@ -298,6 +299,13 @@ void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun o
         return;
     *scale = 1.;
     *offset = -it->second.box.pos();
+}
+
+int HTLayoutGrid::scroll_step(double delta) {
+    if (!HTConfig::value<Config::INTEGER>("grid:scroll_layers")
+        || HTConfig::positive_int("grid:layers") <= 1)
+        return 0;
+    return layer_scroll.step(delta);
 }
 
 float HTLayoutGrid::drag_window_scale() {

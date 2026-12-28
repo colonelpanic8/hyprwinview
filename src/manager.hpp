@@ -39,7 +39,6 @@ class HTManager {
     bool exit_to_workspace();
     bool on_key(IKeyboard::SKeyEvent event);
     bool on_mouse_move();
-    bool on_mouse_axis(double delta);
     // Hyprland shrinks a tiled window when it floats it for a drag; scale the drag preview so
     // it keeps the width the window had before the drag began.
     float drag_preview_scale(PHLWINDOW window, float layout_scale);
