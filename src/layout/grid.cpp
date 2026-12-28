@@ -50,18 +50,8 @@ static SP<Hyprutils::Animation::SAnimationPropertyConfig> gridAnimationConfig() 
 
 HTLayoutGrid::HTLayoutGrid(VIEWID new_view_id) : HTLayoutBase(new_view_id) {
     const auto animation_config = gridAnimationConfig();
-    Animation::mgr()->createAnimation(
-        {0, 0},
-        offset,
-        animation_config,
-        AVARDAMAGE_NONE
-    );
-    Animation::mgr()->createAnimation(
-        1.f,
-        scale,
-        animation_config,
-        AVARDAMAGE_NONE
-    );
+    Animation::mgr()->createAnimation({0, 0}, offset, animation_config, AVARDAMAGE_NONE);
+    Animation::mgr()->createAnimation(1.f, scale, animation_config, AVARDAMAGE_NONE);
 
     refresh_workspace_cache();
     init_position();
