@@ -5,13 +5,8 @@
 #include <unordered_set>
 
 #include "../types.hpp"
+#include "grid_slots.hpp"
 #include "layout_base.hpp"
-
-struct HTGridSlot {
-    int layer;
-    int x;
-    int y;
-};
 
 class HTLayoutGrid: public HTLayoutBase {
   private:

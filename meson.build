@@ -100,3 +100,4 @@ endif
 
 test('workspace-limits', executable('workspace-limits', 'tests/workspace_limits.cpp',
   build_by_default: false))
+test('grid-slots', executable('grid-slots', 'tests/grid_slots.cpp', build_by_default: false))

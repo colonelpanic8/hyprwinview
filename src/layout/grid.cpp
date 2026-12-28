@@ -74,160 +74,35 @@ void HTLayoutGrid::refresh_workspace_cache(
     const int COLS = HTConfig::positive_int("grid:cols");
     const int LAYERS = HTConfig::positive_int("grid:layers");
 
-    const auto prior = ws_slot_cache;
+    HTGridWorkspaces workspaces;
+    workspaces.unavailable = extra_off_limits;
+    const auto& rules = Config::workspaceRuleMgr();
+    for (const auto& rule : rules->getAllWorkspaceRules()) {
+        const auto id = rule_ws_id(*rule);
+        if (id <= 0)
+            continue;
+        const auto bound = rules->getBoundMonitorForWS(std::to_string(id));
+        workspaces.add_rule(id, bound ? std::optional(bound->m_id) : std::nullopt, view_id);
+    }
+    for (const auto& workspace : State::workspaceState()->workspacesCopy()) {
+        const auto id = get_ws_id(workspace);
+        if (id <= 0)
+            continue;
+        if (workspace->m_monitor != monitor)
+            workspaces.unavailable.insert(id);
+        else if (!extra_off_limits.contains(id))
+            workspaces.local.push_back(id);
+    }
 
+    const auto slots = workspaces.arrange(COLS, ROWS, LAYERS, ws_slot_cache);
     ws_slot_cache.clear();
     slot_ws_cache.clear();
-
-    std::vector<HTGridSlot> slots;
-    slots.reserve((size_t)LAYERS * ROWS * COLS);
-    for (int l = 0; l < LAYERS; l++)
-        for (int y = 0; y < ROWS; y++)
-            for (int x = 0; x < COLS; x++)
-                slots.push_back(HTGridSlot {l, x, y});
-
-    std::vector<bool> taken(slots.size(), false);
-
-    auto place = [&](WORKSPACEID id, size_t slot_idx) {
-        const HTGridSlot& s = slots[slot_idx];
-        ws_slot_cache[id] = s;
-        slot_ws_cache[pack_slot(s.layer, s.x, s.y)] = id;
-        taken[slot_idx] = true;
-    };
-
-    auto find_slot_index = [&](const HTGridSlot& s) -> long long {
-        for (size_t i = 0; i < slots.size(); i++)
-            if (slots[i].layer == s.layer && slots[i].x == s.x && slots[i].y == s.y)
-                return (long long)i;
-        return -1;
-    };
-
-    auto next_free_slot = [&](size_t& cursor) -> long long {
-        while (cursor < slots.size() && taken[cursor])
-            cursor++;
-        if (cursor >= slots.size())
-            return -1;
-        return (long long)cursor;
-    };
-
-    auto place_with_prior = [&](WORKSPACEID id, size_t& cursor) -> bool {
-        if (ws_slot_cache.count(id))
-            return false;
-        const auto pit = prior.find(id);
-        if (pit != prior.end()) {
-            const long long idx = find_slot_index(pit->second);
-            if (idx >= 0 && !taken[(size_t)idx]) {
-                place(id, (size_t)idx);
-                return true;
-            }
-        }
-        const long long idx = next_free_slot(cursor);
-        if (idx < 0)
-            return false;
-        place(id, (size_t)idx);
-        return true;
-    };
-
-    // No two grids may map the same WORKSPACEID, else dragging into a slot
-    // could silently switch monitors. extra_off_limits carries IDs already
-    // claimed by sibling views in this refresh.
-    std::unordered_set<WORKSPACEID> off_limits = extra_off_limits;
-    const auto& ws_manager = Config::workspaceRuleMgr();
-    const auto& all_rules = ws_manager->getAllWorkspaceRules();
-    for (const auto& rule : all_rules) {
-        const WORKSPACEID rule_id = rule_ws_id(*rule);
-        if (rule_id > 0)
-            off_limits.insert(rule_id);
+    for (int i = 0; i < static_cast<int>(slots.size()); ++i) {
+        const HTGridSlot slot {i / (ROWS * COLS), i % COLS, (i / COLS) % ROWS};
+        ws_slot_cache.emplace(slots[i], slot);
+        slot_ws_cache.emplace(pack_slot(slot.layer, slot.x, slot.y), slots[i]);
     }
-    for (const auto& w : State::workspaceState()->workspaces()) {
-        if (w == nullptr)
-            continue;
-        if (w->monitorID() != view_id)
-            off_limits.insert(get_ws_id(w.lock()));
-    }
-
-    size_t cursor = 0;
-
-    // Sort by workspaceId so slot assignment doesn't depend on config-line order.
-    std::vector<SP<Config::CWorkspaceRule>> rules_sorted;
-    rules_sorted.reserve(all_rules.size());
-    for (const auto& r : all_rules)
-        rules_sorted.push_back(r);
-    std::sort(
-        rules_sorted.begin(),
-        rules_sorted.end(),
-        [](const SP<Config::CWorkspaceRule>& a, const SP<Config::CWorkspaceRule>& b) {
-            return rule_ws_id(*a) < rule_ws_id(*b);
-        }
-    );
-
-    for (const SP<Config::CWorkspaceRule>& rule : rules_sorted) {
-        const WORKSPACEID rule_id = rule_ws_id(*rule);
-        if (rule_id <= 0)
-            continue;
-        if (extra_off_limits.count(rule_id))
-            continue;
-        const auto bound =
-            Config::workspaceRuleMgr()->getBoundMonitorForWS(std::to_string(rule_id));
-        if (bound == nullptr || bound->m_id != view_id)
-            continue;
-        place_with_prior(rule_id, cursor);
-    }
-
-    // Sort by m_id so slot assignment is independent of Hyprland's internal
-    // m_workspaces vector order.
-    std::vector<PHLWORKSPACE> on_monitor;
-    for (const auto& w : State::workspaceState()->workspacesCopy()) {
-        if (w == nullptr)
-            continue;
-        if (w->monitorID() != view_id)
-            continue;
-        if (get_ws_id(w) <= 0)
-            continue;
-        if (extra_off_limits.count(get_ws_id(w)))
-            continue;
-        on_monitor.push_back(w);
-    }
-    std::sort(
-        on_monitor.begin(),
-        on_monitor.end(),
-        [](const PHLWORKSPACE& a, const PHLWORKSPACE& b) { return get_ws_id(a) < get_ws_id(b); }
-    );
-    // Settle workspaces that still have a free prior slot before assigning
-    // anyone via the cursor — otherwise a migrated workspace with no prior
-    // here would steal slot 0 and displace this monitor's resident at (0,0).
-    std::vector<PHLWORKSPACE> needs_cursor;
-    for (const auto& w : on_monitor) {
-        const auto pit = prior.find(get_ws_id(w));
-        if (pit != prior.end()) {
-            const long long idx = find_slot_index(pit->second);
-            if (idx >= 0 && !taken[(size_t)idx]) {
-                place(get_ws_id(w), (size_t)idx);
-                continue;
-            }
-        }
-        needs_cursor.push_back(w);
-    }
-    for (const auto& w : needs_cursor)
-        place_with_prior(get_ws_id(w), cursor);
-
-    WORKSPACEID synth_candidate = 1;
-    auto next_synth = [&]() -> WORKSPACEID {
-        while (true) {
-            if (off_limits.count(synth_candidate) || ws_slot_cache.count(synth_candidate)) {
-                synth_candidate++;
-                continue;
-            }
-            return synth_candidate++;
-        }
-    };
-
-    for (size_t i = 0; i < slots.size(); i++) {
-        if (taken[i])
-            continue;
-        const WORKSPACEID id = next_synth();
-        place(id, i);
-    }
+    layer = std::clamp(layer, 0, LAYERS - 1);
 }
 
 std::string HTLayoutGrid::layout_name() {

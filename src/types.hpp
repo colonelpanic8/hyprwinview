@@ -5,7 +5,7 @@
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
-#include <hyprland/src/state/workspace/Resolver.hpp>
+#include <charconv>
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprutils/math/Box.hpp>
 
@@ -68,10 +68,11 @@ inline PHLWORKSPACE create_workspace(WORKSPACEID id, PHLMONITOR monitor) {
 }
 
 inline WORKSPACEID rule_ws_id(const Config::CWorkspaceRule& rule) {
-    const auto target =
-        State::Workspace::resolver()->getWorkspaceTargetFromString(rule.m_workspaceString);
-    if (!target.id.has_value())
+    // Workspace selectors and relative expressions are not numbered bindings.
+    const auto& text = rule.m_workspaceString;
+    uint32_t id = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), id);
+    if (error != std::errc {} || end != text.data() + text.size() || id == 0)
         return WORKSPACE_INVALID;
-    const auto* numbered = std::get_if<Workspace::SWorkspaceNumberedID>(&*target.id);
-    return numbered != nullptr ? (WORKSPACEID)numbered->value : WORKSPACE_INVALID;
+    return id;
 }
