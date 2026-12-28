@@ -465,7 +465,7 @@ static void on_swipe_end(IPointer::SSwipeEndEvent e, Event::SCallbackInfo& info)
     // ITrackpadGesture::distance(). When we do consume a swipe from the start,
     // the core never activates a gesture, so its gestureEnd() is a no-op and
     // cancelling gained us nothing.
-    ht_manager->swipe_end();
+    ht_manager->swipe_end(e.cancelled || info.cancelled);
 }
 
 static void cancel_event(Event::SCallbackInfo& info) {
@@ -507,6 +507,7 @@ static void on_config_reloaded() {
     if (ht_manager == nullptr)
         return;
 
+    ht_manager->swipe_end(true);
     ht_manager->cancel_interaction();
     const auto new_layout = HTConfig::value<Config::STRING>("layout");
     const bool close = HTConfig::value<Config::INTEGER>("close_overview_on_reload");

@@ -1,4 +1,75 @@
+static void check_swipes() {
+    HTManager manager;
+    ht_manager = &manager;
+    auto view = std::make_shared<HTView>();
+    auto other = std::make_shared<HTView>();
+    manager.views = {view, other};
+
+    manager.swipe_start();
+    check(!manager.swipe_update({4, {40, -1}}), "horizontal motion stays with the client");
+    check(!manager.swipe_update({4, {0, -250}}), "cannot claim a gesture halfway through");
+    manager.swipe_end(false);
+    check(!view->active, "ignored gesture must not open the overview");
+
+    manager.swipe_start();
+    check(
+        manager.swipe_update({3, {-200, 0}}),
+        "consume first movement before Hyprland handles it"
+    );
+    std::swap(manager.views[0], manager.views[1]);
+    manager.swipe_update({3, {-30, 0}});
+    check(view->layout->swipe.x == -230 && !other->navigating, "swipe belongs to one output");
+    manager.swipe_end(true);
+    check(
+        !view->navigating && get_ws_id(view->monitor->m_activeWorkspace) == 1,
+        "cancelling a move must not select the nearest workspace"
+    );
+    std::swap(manager.views[0], manager.views[1]);
+
+    view->navigating = true;
+    const int resets = view->layout->resets;
+    manager.swipe_start();
+    manager.swipe_update({3, {-25, 0}});
+    check(view->layout->resets == resets, "continue a pending snap without resetting the offset");
+    manager.swipe_end(false);
+    check(get_ws_id(view->monitor->m_activeWorkspace) == 2, "commit the nearest workspace");
+    view->navigating = false;
+
+    input_manager.mouse = {5, 5};
+    view->layout->name = "linear";
+    manager.swipe_start();
+    check(!manager.swipe_update({3, {20, 0}}), "linear layout has no move gesture");
+    manager.swipe_end(false);
+    manager.swipe_start();
+    check(manager.swipe_update({4, {0, -320}}), "consume the first open motion");
+    check(view->layout->progress == 1.f, "a full swipe reaches the open endpoint");
+    manager.swipe_end(true);
+    check(
+        !manager.has_active_view() && get_ws_id(view->monitor->m_activeWorkspace) == 2,
+        "cancelled opening cannot select a hovered workspace"
+    );
+
+    view->show();
+    manager.swipe_start();
+    manager.swipe_update({4, {0, 260}});
+    check(!view->closing, "delay leaving the workspace until swipe end");
+    manager.swipe_end(true);
+    check(
+        manager.has_active_view() && get_ws_id(view->monitor->m_activeWorkspace) == 2,
+        "cancelled closing must keep the original workspace"
+    );
+    manager.swipe_start();
+    manager.swipe_update({4, {0, 260}});
+    view->dismiss();
+    manager.swipe_end(false);
+    check(
+        !view->active && get_ws_id(view->monitor->m_activeWorkspace) == 2,
+        "a stale end event must not override dismissal"
+    );
+}
+
 int main() {
+    check_swipes();
     HTManager manager;
     ht_manager = &manager;
     auto view = std::make_shared<HTView>();
@@ -190,5 +261,5 @@ int main() {
     xkb_state_unref(state);
     xkb_keymap_unref(keymap);
     xkb_context_unref(context);
-    std::cout << "overview reopen, shortcuts, paired releases and XKB layouts: passed\n";
+    std::cout << "swipes, reopen, shortcuts, paired releases and XKB layouts: passed\n";
 }

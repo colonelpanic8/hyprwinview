@@ -16,11 +16,6 @@
 #include "layout/grid.hpp"
 #include "overview.hpp"
 
-HTManager::HTManager() {
-    swipe_state = HT_SWIPE_NONE;
-    swipe_amt = 0.0;
-}
-
 PHTVIEW HTManager::get_view_from_monitor(PHLMONITOR monitor) {
     return monitor ? get_view_from_id(monitor->m_id) : nullptr;
 }
@@ -107,8 +102,7 @@ void HTManager::show_cursor_view() {
 void HTManager::dismiss_all() {
     cancel_interaction();
     press.reset();
-    swipe_state = HT_SWIPE_NONE;
-    swipe_amt = 0.0;
+    swipe = {};
     jump_pressed_keys.clear();
     for (const auto& view : views)
         if (view)
@@ -171,7 +165,7 @@ void HTManager::refresh_all_grid_caches() {
             continue;
         if (!view->active && !view->navigating)
             view->layout->init_position();
-        else if (resized && view->active && !view->closing && swipe_state == HT_SWIPE_NONE
+        else if (resized && view->active && !view->closing && swipe.view.lock() != view
                  && view->layout->layout_name() == "grid")
             view->layout->on_show();
     }

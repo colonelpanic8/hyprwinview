@@ -105,7 +105,10 @@ hyprctl plugin load "$(realpath libhyprtasking.so)"
 
 - Bind `hyprtasking:toggle, all` to a keybind to open/close the overlay on all monitors.
 - Bind `hyprtasking:toggle, cursor` to a keybind to open the overlay on one monitor and close on all monitors.
-- Swipe up/down on a touchpad device to open/close the overlay on one monitor.
+- Swipe up or down with four fingers to open or close the overview on one monitor.
+  While the grid is closed, swipe with three fingers to move between workspaces.
+  Each gesture stays on the monitor where it started. Cancelling a gesture keeps
+  the current workspace.
 - See [below](#Configuration) for configuration options.
 
 ### Interaction
@@ -361,7 +364,7 @@ All options are prefixed with `plugin:hyprtasking:`.
 | `jump:label_background` | `int` | Label background color. | `0x000000CC` |
 | `gestures:enabled` | `int` | Whether or not to enable gestures | `true` |
 | `gestures:move_fingers` | `int` | The number of fingers to use for the "move" gesture | `3` |
-| `gestures:move_distance` | `float` | How large of a swipe on the touchpad corresponds to the width of a workspace | `300.f` |
+| `gestures:move_distance` | `float` | Touchpad travel for one grid tile along either axis | `300.f` |
 | `gestures:open_fingers` | `int` | The number of fingers to use for the "open" gesture | `4` |
 | `gestures:open_distance` | `float` | How large of a swipe on the touchpad is needed for the "open" gesture | `300.f` |
 | `gestures:open_positive` | `int` | `true` if swiping up should open the overlay, `false` otherwise | `true` |

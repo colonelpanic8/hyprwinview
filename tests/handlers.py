@@ -40,6 +40,9 @@ def function(path, signature):
 
 with tempfile.TemporaryDirectory(prefix="hyprtasking-tests-") as directory:
     source = Path(directory) / "handlers.cpp"
+    source.with_name("swipe.inc").write_text(
+        function("src/manager.hpp", "struct Swipe {") + " swipe;\n"
+    )
     source.write_text(
         (ROOT / "tests/handlers.inc").read_text()
         + "\n"
@@ -58,6 +61,12 @@ with tempfile.TemporaryDirectory(prefix="hyprtasking-tests-") as directory:
         + function("src/input.cpp", "bool HTManager::exit_to_workspace(")
         + "\n"
         + function("src/input.cpp", "bool HTManager::on_key(")
+        + "\n"
+        + function("src/input.cpp", "void HTManager::swipe_start(")
+        + "\n"
+        + function("src/input.cpp", "bool HTManager::swipe_update(")
+        + "\n"
+        + function("src/input.cpp", "void HTManager::swipe_end(")
         + "\n"
         + (ROOT / "tests/scenarios.inc").read_text()
     )

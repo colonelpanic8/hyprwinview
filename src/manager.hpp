@@ -12,8 +12,6 @@
 
 class HTManager {
   public:
-    HTManager();
-
     std::vector<PHTVIEW> views;
 
     PHTVIEW get_view_from_monitor(PHLMONITOR pMonitor);
@@ -43,23 +41,26 @@ class HTManager {
     // it keeps the width the window had before the drag began.
     float drag_preview_scale(PHLWINDOW window, float layout_scale);
 
-    enum swipe_state_t {
-        HT_SWIPE_OPEN,
-        HT_SWIPE_MOVE,
-        HT_SWIPE_NONE,
-    };
-
-    swipe_state_t swipe_state;
-    float swipe_amt;
     std::unordered_set<uint32_t> jump_pressed_keys;
     void swipe_start();
     bool swipe_update(IPointer::SSwipeUpdateEvent e);
-    bool swipe_end();
+    void swipe_end(bool cancelled);
 
     bool has_active_view();
     bool cursor_view_active();
 
   private:
+    struct Swipe {
+        enum class Action { Idle, Pending, Open, Move };
+        Action action = Action::Idle;
+        PHTVIEWREF view;
+        uint64_t token = 0;
+        double progress = 0;
+        double direction = 1;
+        bool was_open = false;
+        WORKSPACEID target = WORKSPACE_INVALID;
+    } swipe;
+
     bool grid_caches_dirty = true;
     std::array<int, 3> grid_dimensions {};
     enum class Interaction { Pending, Dragging, Completing, Consumed };

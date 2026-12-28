@@ -1,5 +1,6 @@
 #include <linux/input-event-codes.h>
 
+#include <algorithm>
 #include <array>
 #include <utility>
 #include <hyprland/src/Compositor.hpp>
@@ -415,121 +416,98 @@ bool HTManager::on_key(IKeyboard::SKeyEvent event) {
 }
 
 void HTManager::swipe_start() {
-    swipe_state = HT_SWIPE_NONE;
-    swipe_amt = 0.0;
+    swipe_end(true);
     refresh_grid_caches_if_dirty();
+    swipe.action = Swipe::Action::Pending;
 }
 
 bool HTManager::swipe_update(IPointer::SSwipeUpdateEvent e) {
-    const PHLMONITOR cursor_monitor =
-        State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
-    const PHTVIEW cursor_view = get_view_from_monitor(cursor_monitor);
-    if (cursor_view == nullptr)
-        return false;
+    using Action = Swipe::Action;
+    if (swipe.action == Action::Pending && e.delta != Vector2D {}) {
+        // Decide once. A gesture already delivered to Hyprland must stay there.
+        swipe.action = Action::Idle;
+        const auto view = get_view_from_cursor();
+        const auto monitor = view ? view->get_monitor() : nullptr;
+        if (!monitor || !monitor->m_activeWorkspace || view->closing || press
+            || !HTConfig::value<Config::INTEGER>("gestures:enabled"))
+            return false;
 
-    const int ENABLED = HTConfig::value<Config::INTEGER>("gestures:enabled");
-    if (!ENABLED)
-        return false;
+        if (e.fingers == HTConfig::value<Config::INTEGER>("gestures:open_fingers")) {
+            swipe.direction = HTConfig::value<Config::INTEGER>("gestures:open_positive") ? 1 : -1;
+            if (std::abs(e.delta.y) <= std::abs(e.delta.x)
+                || (e.delta.y * swipe.direction > 0) != view->active)
+                return false;
 
-    const unsigned int MOVE_FINGERS = HTConfig::value<Config::INTEGER>("gestures:move_fingers");
-    const float OPEN_DISTANCE = HTConfig::positive_float("gestures:open_distance");
-    const unsigned int OPEN_FINGERS = HTConfig::value<Config::INTEGER>("gestures:open_fingers");
-    const int OPEN_POSITIVE = HTConfig::value<Config::INTEGER>("gestures:open_positive");
+            swipe.action = Action::Open;
+            swipe.was_open = view->active;
+            swipe.progress = view->active ? 1.0 : 0.0;
+            if (!view->active)
+                view->show();
+            else if (HTConfig::value<Config::INTEGER>("exit_on_hovered"))
+                swipe.target =
+                    view->layout->get_ws_id_from_global(g_pInputManager->getMouseCoordsInternal());
+        } else if (e.fingers == HTConfig::value<Config::INTEGER>("gestures:move_fingers")
+                   && !view->active && view->layout->layout_name() == "grid") {
+            swipe.action = Action::Move;
+            // Continue from the visible offset when the previous snap is in flight.
+            if (view->navigating)
+                view->layout->build_overview_layout(HT_VIEW_CLOSED);
+            else
+                view->layout->init_position();
+            view->navigating = true;
+        } else {
+            return false;
+        }
 
-    bool res = false;
-    char swipe_direction = 0;
-    if (std::abs(e.delta.x) > std::abs(e.delta.y)) {
-        swipe_direction = 'h';
-    } else if (std::abs(e.delta.y) > std::abs(e.delta.x)) {
-        swipe_direction = 'v';
+        swipe.view = view;
+        swipe.token = view->transition.begin();
+        g_pHyprRenderer->damageMonitor(monitor);
+        monitor->scheduleFrame();
     }
 
-    if (e.fingers == OPEN_FINGERS) {
-        if (cursor_view->active || swipe_state == HT_SWIPE_OPEN)
-            res = true;
-
-        const float deltaY = OPEN_POSITIVE ? e.delta.y : -e.delta.y;
-
-        if (swipe_state != HT_SWIPE_OPEN) {
-            if (swipe_direction != 'v' || cursor_view->closing) {
-                return res;
-            } else if (!cursor_view->active && deltaY <= 0) {
-                cursor_view->show();
-                swipe_state = HT_SWIPE_OPEN;
-                swipe_amt = OPEN_DISTANCE;
-            } else if (cursor_view->active && deltaY > 0) {
-                cursor_view->hide(false);
-                swipe_state = HT_SWIPE_OPEN;
-                swipe_amt = 0.0;
-            }
-        }
-
-        if (swipe_state == HT_SWIPE_OPEN) {
-            swipe_amt += deltaY;
-            const float swipe_perc = 1.0 - std::clamp(swipe_amt / OPEN_DISTANCE, 0.01f, 1.0f);
-            cursor_view->layout->close_open_lerp(swipe_perc);
-        }
-    } else if (e.fingers == MOVE_FINGERS) {
-        if (swipe_state == HT_SWIPE_MOVE)
-            res = true;
-
-        if (swipe_state != HT_SWIPE_MOVE) {
-            if (cursor_view->active) {
-                return res;
-            } else {
-                const bool was_navigating = cursor_view->navigating;
-
-                swipe_state = HT_SWIPE_MOVE;
-                cursor_view->navigating = true;
-
-                // If a workspace transition is still animating, keep the current
-                // offset so this swipe takes over from what is on screen instead
-                // of warping to the already-selected target workspace.
-                if (!was_navigating)
-                    cursor_view->layout->init_position();
-                else
-                    cursor_view->layout->build_overview_layout(HT_VIEW_CLOSED);
-
-                // need to schedule frames for monitor, otherwise the screen doesn't re-render
-                g_pHyprRenderer->damageMonitor(cursor_monitor);
-                cursor_monitor->scheduleFrame();
-            }
-        }
-
-        if (swipe_state == HT_SWIPE_MOVE) {
-            cursor_view->layout->on_move_swipe(e.delta);
-        }
+    if (swipe.action == Action::Idle || swipe.action == Action::Pending)
+        return false;
+    const auto view = swipe.view.lock();
+    if (!view || !view->transition.is_current(swipe.token))
+        return true;
+    if (swipe.action == Action::Open) {
+        const auto distance = HTConfig::positive_float("gestures:open_distance");
+        swipe.progress =
+            std::clamp(swipe.progress - swipe.direction * e.delta.y / distance, 0., 1.);
+        view->layout->close_open_lerp(swipe.progress);
+    } else {
+        view->layout->on_move_swipe(e.delta);
     }
-    return res;
+    return true;
 }
 
-bool HTManager::swipe_end() {
-    const PHTVIEW cursor_view = get_view_from_cursor();
-    if (cursor_view == nullptr || swipe_state == HT_SWIPE_NONE)
-        return false;
-
-    switch (swipe_state) {
-        case HT_SWIPE_OPEN: {
-            const float OPEN_DISTANCE = HTConfig::positive_float("gestures:open_distance");
-            const float swipe_perc = 1.0 - std::clamp(swipe_amt / OPEN_DISTANCE, 0.01f, 1.0f);
-            if (swipe_perc >= 0.5) {
-                cursor_view->show(false);
-            } else {
-                cursor_view->hide(false);
-            }
-            break;
-        }
-        case HT_SWIPE_MOVE: {
-            const WORKSPACEID ws_id = cursor_view->layout->on_move_swipe_end();
-            if (!cursor_view->move_id(ws_id, false))
-                cursor_view->navigating = false;
-            break;
-        }
-        case HT_SWIPE_NONE:
-            break;
+void HTManager::swipe_end(bool cancelled) {
+    const auto gesture = std::exchange(swipe, {});
+    const auto view = gesture.view.lock();
+    if (!view || !view->transition.is_current(gesture.token))
+        return;
+    const auto monitor = view->get_monitor();
+    if (!monitor || !monitor->m_activeWorkspace) {
+        view->dismiss();
+        return;
     }
 
-    swipe_state = HT_SWIPE_NONE;
-    swipe_amt = 0.0;
-    return true;
+    if (gesture.action == Swipe::Action::Open) {
+        if (cancelled ? gesture.was_open : gesture.progress >= 0.5) {
+            view->show(false);
+        } else {
+            // A peek that returns to the desktop must never select a hovered tile.
+            const auto target = gesture.target == WORKSPACE_INVALID
+                ? get_ws_id(monitor->m_activeWorkspace)
+                : gesture.target;
+            view->hide(false, target);
+            if (view->active && !view->closing)
+                view->dismiss();
+        }
+    } else if (cancelled || !view->move_id(view->layout->on_move_swipe_end(), false)) {
+        view->navigating = false;
+        view->layout->init_position();
+        g_pHyprRenderer->damageMonitor(monitor);
+        monitor->scheduleFrame();
+    }
 }

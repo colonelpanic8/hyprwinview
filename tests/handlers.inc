@@ -30,7 +30,7 @@ constexpr unsigned HL_MODIFIER_META = 1 << 6;
 } // namespace Input
 
 namespace Config {
-using INTEGER = int;
+using INTEGER = int64_t;
 }
 
 namespace HTConfig {
@@ -39,6 +39,10 @@ bool unified = false;
 
 template<class T>
 T value(std::string_view key) {
+    if (key == "gestures:open_fingers")
+        return 4;
+    if (key == "gestures:move_fingers")
+        return 3;
     if (key == "drag_button")
         return BTN_LEFT;
     if (key == "select_button")
@@ -49,7 +53,18 @@ T value(std::string_view key) {
         return 6;
     return key == "mouse_closes_all" ? close_all : 1;
 }
+
+float positive_float(std::string_view) {
+    return 300.f;
+}
 } // namespace HTConfig
+
+struct IPointer {
+    struct SSwipeUpdateEvent {
+        unsigned fingers;
+        Vector2D delta;
+    };
+};
 
 struct IKeyboard {
     struct SKeyEvent {
@@ -103,6 +118,10 @@ struct Workspace {
 
 using PHLWORKSPACE = std::shared_ptr<Workspace>;
 
+WORKSPACEID get_ws_id(const PHLWORKSPACE& workspace) {
+    return workspace->id;
+}
+
 struct Monitor {
     int m_id = 0;
     PHLWORKSPACE m_activeWorkspace = std::make_shared<Workspace>(1);
@@ -141,11 +160,38 @@ auto* overrideController = &controller;
 
 struct AnimationContext {};
 
+constexpr int HT_VIEW_CLOSED = 0;
+
 struct Layout {
+    std::string_view name = "grid";
+    int resets = 0;
+    Vector2D swipe;
+    float progress = 0;
+
+    std::string_view layout_name() const {
+        return name;
+    }
+
+    void build_overview_layout(int) {}
+
+    void close_open_lerp(float value) {
+        progress = value;
+    }
+
+    void on_move_swipe(Vector2D delta) {
+        swipe += delta;
+    }
+
+    WORKSPACEID on_move_swipe_end() const {
+        return 2;
+    }
+
     Hyprutils::Animation::CGenericAnimatedVariable<float, AnimationContext> offset;
     std::unordered_set<WORKSPACEID> targets = {1, 2, 10, 21, 36};
 
     void init_position() {
+        resets++;
+        swipe = {};
         offset.setValueAndWarp(1.f);
     }
 
@@ -186,6 +232,11 @@ struct HTView {
         return monitor;
     }
 
+    bool move_id(WORKSPACEID id, bool) {
+        monitor->changeWorkspace(std::make_shared<Workspace>(id));
+        return true;
+    }
+
     void show(bool recalculate = true);
 
     void do_exit_behavior(bool) {}
@@ -197,7 +248,16 @@ struct HTView {
 
 using PHTVIEW = std::shared_ptr<HTView>;
 
+using PHTVIEWREF = std::weak_ptr<HTView>;
+
 struct HTManager {
+#include "swipe.inc"
+    void swipe_start();
+    bool swipe_update(IPointer::SSwipeUpdateEvent e);
+    void swipe_end(bool cancelled);
+
+    void refresh_grid_caches_if_dirty() {}
+
     std::vector<PHTVIEW> views;
     std::unordered_set<unsigned> jump_pressed_keys;
 
