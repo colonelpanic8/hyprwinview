@@ -15,15 +15,15 @@ namespace AppIconLoader {
                 return nullptr;
             }
 
-            const int        SOURCE_W = cairo_image_surface_get_width(source);
-            const int        SOURCE_H = cairo_image_surface_get_height(source);
+            const int SOURCE_W = cairo_image_surface_get_width(source);
+            const int SOURCE_H = cairo_image_surface_get_height(source);
+            if (SOURCE_W == sizePx && SOURCE_H == sizePx &&
+                cairo_image_surface_get_format(source) == CAIRO_FORMAT_ARGB32)
+                return source;
+
             cairo_surface_t* target =
                 cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sizePx, sizePx);
-            cairo_t* cr = cairo_create(target);
-
-            cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-            cairo_paint(cr);
-            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            cairo_t*     cr = cairo_create(target);
 
             const double SCALE = std::min(sizePx / std::max(1.0, (double)SOURCE_W),
                                           sizePx / std::max(1.0, (double)SOURCE_H));
@@ -49,11 +49,7 @@ namespace AppIconLoader {
 
             cairo_surface_t* target =
                 cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sizePx, sizePx);
-            cairo_t* cr = cairo_create(target);
-
-            cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-            cairo_paint(cr);
-            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            cairo_t*      cr = cairo_create(target);
 
             RsvgRectangle viewport = {0, 0, (double)sizePx, (double)sizePx};
             if (!rsvg_handle_render_document(handle, cr, &viewport, &error)) {
@@ -87,6 +83,8 @@ namespace AppIconLoader {
 
         class CFileSource final : public ISource {
           public:
+            explicit CFileSource(AppIconLookup::SEnvironment env) : m_resolver(std::move(env)) {}
+
             Icon load(const SRequest& request, const std::stop_token& stop) override {
                 const auto PATH =
                     m_resolver.find(request.appIds, request.sizePx, request.config, stop);
@@ -111,6 +109,11 @@ namespace AppIconLoader {
                 m_images.clear();
             }
 
+            void setEnvironment(const AppIconLookup::SEnvironment& environment) override {
+                m_resolver.setEnvironment(environment);
+                m_images.clear();
+            }
+
             bool refresh() override {
                 return m_resolver.refreshThemes();
             }
@@ -123,8 +126,8 @@ namespace AppIconLoader {
         };
     }
 
-    std::unique_ptr<ISource> makeFileSource() {
-        return std::make_unique<CFileSource>();
+    std::unique_ptr<ISource> makeFileSource(AppIconLookup::SEnvironment env) {
+        return std::make_unique<CFileSource>(std::move(env));
     }
 
     CLoader::CLoader(std::unique_ptr<ISource> source, SOptions options) :
@@ -155,16 +158,29 @@ namespace AppIconLoader {
 
     Icon CLoader::takeReady() {
         std::lock_guard lock(m_mutex);
-        if (m_ready.empty())
+        if (m_ready.empty()) {
+            m_hasReady.store(false, std::memory_order_release);
             return nullptr;
+        }
         auto icon = std::move(m_ready.front());
         m_ready.pop_front();
+        m_hasReady.store(!m_ready.empty(), std::memory_order_release);
         return icon;
     }
 
-    void CLoader::invalidate() {
+    bool CLoader::hasReady() const {
+        return m_hasReady.load(std::memory_order_acquire);
+    }
+
+    uint64_t CLoader::completedGeneration() const {
+        return m_completedGeneration.load(std::memory_order_acquire);
+    }
+
+    void CLoader::invalidate(std::optional<AppIconLookup::SEnvironment> environment) {
         std::lock_guard lock(m_mutex);
         m_resetPending = true;
+        if (environment)
+            m_pendingEnv = std::move(environment);
         requeueAllLocked();
         m_wake.notify_one();
     }
@@ -187,9 +203,10 @@ namespace AppIconLoader {
 
     void CLoader::run(const std::stop_token& stop) {
         while (!stop.stop_requested()) {
-            SRequest request;
-            uint64_t generation = 0;
-            bool     reset      = false;
+            SRequest                                   request;
+            uint64_t                                   generation = 0;
+            bool                                       reset      = false;
+            std::optional<AppIconLookup::SEnvironment> pendingEnv;
             {
                 std::unique_lock lock(m_mutex);
                 if (!m_wake.wait_for(lock, stop, m_options.pollInterval,
@@ -215,10 +232,13 @@ namespace AppIconLoader {
                     continue;
                 generation = m_generation;
                 reset      = std::exchange(m_resetPending, false);
+                pendingEnv = std::exchange(m_pendingEnv, std::nullopt);
             }
 
             Icon icon;
             try {
+                if (pendingEnv)
+                    m_source->setEnvironment(*pendingEnv);
                 if (reset)
                     m_source->reset();
                 icon = m_source->load(request, stop);
@@ -235,8 +255,10 @@ namespace AppIconLoader {
                 if (m_ready.size() >= m_options.maxEntries)
                     m_ready.pop_front();
                 m_ready.push_back(icon);
+                m_hasReady.store(true, std::memory_order_release);
             }
             entry.result = std::move(icon);
+            m_completedGeneration.fetch_add(1, std::memory_order_release);
         }
     }
 }

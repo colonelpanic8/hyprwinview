@@ -298,9 +298,10 @@ static void benchmarkShutdownDuringScan(const fs::path& root) {
 
 static void testDecode(const fs::path& root) {
     fs::create_directories(root);
-    const auto SVG = root / "icon.svg";
-    const auto PNG = root / "icon.png";
-    const auto BAD = root / "broken.png";
+    const auto SVG       = root / "icon.svg";
+    const auto PNG       = root / "icon.png";
+    const auto ALPHA_PNG = root / "alpha.png";
+    const auto BAD       = root / "broken.png";
     writeSvg(SVG);
     auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 48, 48);
     auto* cr      = cairo_create(surface);
@@ -310,12 +311,24 @@ static void testDecode(const fs::path& root) {
     expect(cairo_surface_write_to_png(surface, PNG.c_str()) == CAIRO_STATUS_SUCCESS,
            "PNG fixture failed");
     cairo_surface_destroy(surface);
+
+    auto* alphaSurface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 48, 48);
+    auto* alphaCr      = cairo_create(alphaSurface);
+    cairo_set_source_rgba(alphaCr, 0, 0, 1, 0.5);
+    cairo_rectangle(alphaCr, 0, 0, 24, 48);
+    cairo_fill(alphaCr);
+    cairo_destroy(alphaCr);
+    expect(cairo_surface_write_to_png(alphaSurface, ALPHA_PNG.c_str()) == CAIRO_STATUS_SUCCESS,
+           "ARGB32 PNG fixture failed");
+    cairo_surface_destroy(alphaSurface);
     std::ofstream(BAD) << "invalid png";
 
     CLoader    loader;
     SRequest   request{{"app"}, 48, {"", "auto", "app=" + SVG.string()}};
     const auto ICON = awaitIcon(loader, request);
     expect(ICON && cairo_image_surface_get_width(ICON->surface.get()) == 48, "SVG decode failed");
+    expect(loader.hasReady(), "hasReady should be true after decode");
+    expect(loader.completedGeneration() > 0, "completedGeneration did not increment");
     const auto* pixels =
         reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(ICON->surface.get()));
     expect(pixels[0] == 0xFFFF0000U, "SVG pixels are incorrect");
@@ -324,9 +337,62 @@ static void testDecode(const fs::path& root) {
     alias.config.overrides = "alias=" + SVG.string();
     expect(awaitIcon(loader, alias) == ICON, "same image decoded twice for different applications");
     request.config.overrides = "app=" + PNG.string();
-    expect(awaitIcon(loader, request)->path == PNG, "PNG decode failed");
+    const auto OPAQUE_PNG    = awaitIcon(loader, request);
+    expect(OPAQUE_PNG && OPAQUE_PNG->path == PNG, "PNG decode failed");
+    expect(cairo_image_surface_get_format(OPAQUE_PNG->surface.get()) == CAIRO_FORMAT_ARGB32,
+           "opaque PNG surface format was not ARGB32");
+
+    // Exact-size ARGB32 PNG fast path preserves dimensions, format, and alpha pixels.
+    request.config.overrides = "app=" + ALPHA_PNG.string();
+    const auto EXACT_ALPHA   = awaitIcon(loader, request);
+    expect(EXACT_ALPHA && EXACT_ALPHA->path == ALPHA_PNG, "exact-size ARGB32 PNG decode failed");
+    expect(cairo_image_surface_get_format(EXACT_ALPHA->surface.get()) == CAIRO_FORMAT_ARGB32,
+           "exact-size ARGB32 PNG format mismatch");
+    expect(cairo_image_surface_get_width(EXACT_ALPHA->surface.get()) == 48 &&
+               cairo_image_surface_get_height(EXACT_ALPHA->surface.get()) == 48,
+           "exact-size ARGB32 PNG dimensions mismatch");
+    const auto* alphaPixels =
+        reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(EXACT_ALPHA->surface.get()));
+    expect(alphaPixels[0] != 0 && alphaPixels[47] == 0,
+           "exact-size ARGB32 PNG pixels were corrupted");
+
+    // Scaled PNG path works cleanly without prior explicit clear.
+    auto scaledReq          = request;
+    scaledReq.sizePx        = 64;
+    const auto SCALED_ALPHA = awaitIcon(loader, scaledReq);
+    expect(SCALED_ALPHA && cairo_image_surface_get_width(SCALED_ALPHA->surface.get()) == 64 &&
+               cairo_image_surface_get_height(SCALED_ALPHA->surface.get()) == 64,
+           "scaled ARGB32 PNG decode failed");
+    const auto* scaledPixels = reinterpret_cast<const uint32_t*>(
+        cairo_image_surface_get_data(SCALED_ALPHA->surface.get()));
+    expect(scaledPixels[0] != 0 && scaledPixels[63] == 0, "scaled ARGB32 PNG pixels corrupted");
+
     request.config.overrides = "app=" + BAD.string();
     expect(!awaitIcon(loader, request), "corrupt image was accepted");
+
+    while (loader.takeReady()) {}
+    expect(!loader.hasReady(), "hasReady stayed true after draining");
+}
+
+static void testEnvironmentIsolation(const fs::path& root) {
+    const auto FIRST  = root / "first";
+    const auto SECOND = root / "second";
+    writeSvg(FIRST / "data/pixmaps/envicon.svg");
+    writeSvg(SECOND / "data/pixmaps/envicon.svg");
+
+    useDataRoot(FIRST);
+    CLoader loader(makeFileSource(AppIconLookup::SEnvironment::fromProcess()));
+    // Mutating process env after constructing the loader must not affect the worker.
+    useDataRoot(SECOND);
+    const SRequest REQUEST{{"envicon"}, 48, {"", "legacy", ""}};
+    const auto     FIRST_ICON = awaitIcon(loader, REQUEST);
+    expect(FIRST_ICON && FIRST_ICON->path == FIRST / "data/pixmaps/envicon.svg",
+           "loader did not isolate its initial environment snapshot");
+
+    loader.invalidate(AppIconLookup::SEnvironment::fromProcess());
+    const auto SECOND_ICON = awaitChange(loader, REQUEST, FIRST_ICON);
+    expect(SECOND_ICON && SECOND_ICON->path == SECOND / "data/pixmaps/envicon.svg",
+           "invalidate(env) did not switch to updated environment snapshot");
 }
 
 int main(int argc, char** argv) {
@@ -346,5 +412,6 @@ int main(int argc, char** argv) {
     testZeroEntryLimitKeepsRequests();
     testDecode(ROOT / "decode");
     testFileSourceInvalidation(ROOT / "invalidate");
+    testEnvironmentIsolation(ROOT / "env_isolation");
     std::cout << "Icon loader tests passed\n";
 }

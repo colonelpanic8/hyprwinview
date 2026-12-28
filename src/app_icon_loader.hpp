@@ -3,6 +3,7 @@
 
 #include "app_icon_lookup.hpp"
 
+#include <atomic>
 #include <cairo/cairo.h>
 #include <chrono>
 #include <condition_variable>
@@ -12,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace AppIconLoader {
@@ -37,6 +39,8 @@ namespace AppIconLoader {
         virtual Icon load(const SRequest& request, const std::stop_token& stop) = 0;
         // Drops every cached lookup and decoded image.
         virtual void reset() {}
+        // Updates the environment snapshot used by filesystem lookups.
+        virtual void setEnvironment(const AppIconLookup::SEnvironment& /*environment*/) {}
         // Polled while idle; true when the source dropped state that earlier results used.
         virtual bool refresh() {
             return false;
@@ -44,7 +48,8 @@ namespace AppIconLoader {
     };
 
     // Resolves through the icon theme and desktop-entry lookup and decodes PNG/SVG files.
-    std::unique_ptr<ISource> makeFileSource();
+    std::unique_ptr<ISource>
+    makeFileSource(AppIconLookup::SEnvironment env = AppIconLookup::SEnvironment::fromProcess());
 
     struct SOptions {
         std::chrono::milliseconds pollInterval = std::chrono::seconds(1);
@@ -59,9 +64,11 @@ namespace AppIconLoader {
         // An empty optional is pending; a null icon is a completed miss.
         std::optional<Icon> request(const SRequest& request);
         Icon                takeReady();
+        bool                hasReady() const;
+        uint64_t            completedGeneration() const;
         // Resets the source on the worker and re-resolves every entry, keeping old results
         // visible until their replacements finish.
-        void invalidate();
+        void invalidate(std::optional<AppIconLookup::SEnvironment> environment = std::nullopt);
 
       private:
         struct SEntry {
@@ -69,21 +76,24 @@ namespace AppIconLoader {
             uint64_t            lastUsed = 0;
         };
 
-        void                        requeueAllLocked();
-        void                        evictLocked();
-        void                        run(const std::stop_token& stop);
+        void                                       requeueAllLocked();
+        void                                       evictLocked();
+        void                                       run(const std::stop_token& stop);
 
-        std::unique_ptr<ISource>    m_source;
-        SOptions                    m_options;
-        std::mutex                  m_mutex;
-        std::condition_variable_any m_wake;
-        std::map<SRequest, SEntry>  m_entries;
-        std::deque<SRequest>        m_queue;
-        std::deque<Icon>            m_ready;
-        uint64_t                    m_generation   = 0;
-        uint64_t                    m_clock        = 0;
-        bool                        m_resetPending = false;
-        std::jthread                m_worker;
+        std::unique_ptr<ISource>                   m_source;
+        SOptions                                   m_options;
+        std::mutex                                 m_mutex;
+        std::condition_variable_any                m_wake;
+        std::map<SRequest, SEntry>                 m_entries;
+        std::deque<SRequest>                       m_queue;
+        std::deque<Icon>                           m_ready;
+        uint64_t                                   m_generation   = 0;
+        uint64_t                                   m_clock        = 0;
+        bool                                       m_resetPending = false;
+        std::optional<AppIconLookup::SEnvironment> m_pendingEnv;
+        std::atomic<uint64_t>                      m_completedGeneration{0};
+        std::atomic<bool>                          m_hasReady{false};
+        std::jthread                               m_worker;
     };
 }
 

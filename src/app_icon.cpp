@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -31,7 +32,16 @@ namespace {
         SP<Render::ITexture>                            texture;
     };
 
+    struct SWindowIconCacheEntry {
+        std::string          appId;
+        std::string          initialAppId;
+        int                  sizePx     = 0;
+        uint64_t             generation = 0;
+        SP<Render::ITexture> texture;
+    };
+
     std::unordered_map<const AppIconLoader::SLoadedIcon*, STextureCacheEntry> g_textureCache;
+    std::unordered_map<uintptr_t, SWindowIconCacheEntry>                      g_windowCache;
     std::unique_ptr<AppIconLoader::CLoader>                                   g_loader;
     UP<SEventLoopDoLaterLock>                                                 g_initialWarm;
     std::vector<CHyprSignalListener>                                          g_warmListeners;
@@ -47,7 +57,8 @@ namespace {
 
     AppIconLoader::CLoader& loader() {
         if (!g_loader)
-            g_loader = std::make_unique<AppIconLoader::CLoader>();
+            g_loader = std::make_unique<AppIconLoader::CLoader>(
+                AppIconLoader::makeFileSource(AppIconLookup::SEnvironment::fromProcess()));
         return *g_loader;
     }
 
@@ -79,6 +90,11 @@ namespace {
         return ids;
     }
 
+    void dropWindowCache(const PHLWINDOW& window) {
+        if (window)
+            g_windowCache.erase(reinterpret_cast<uintptr_t>(window.get()));
+    }
+
     void warmWindow(const PHLWINDOW& window) {
         if (!window || !window->mapped() || !iconsEnabled())
             return;
@@ -104,33 +120,74 @@ int appIconPixelSize(double monitorScale) {
 }
 
 void initializeAppIconCache() {
-    g_warmListeners.push_back(Event::bus()->m_events.window.open.listen(warmWindow));
-    g_warmListeners.push_back(Event::bus()->m_events.window.class_.listen(warmWindow));
+    g_warmListeners.push_back(
+        Event::bus()->m_events.window.open.listen([](const PHLWINDOW& window) {
+            dropWindowCache(window);
+            warmWindow(window);
+        }));
+    g_warmListeners.push_back(Event::bus()->m_events.window.close.listen(dropWindowCache));
+    g_warmListeners.push_back(
+        Event::bus()->m_events.window.class_.listen([](const PHLWINDOW& window) {
+            dropWindowCache(window);
+            warmWindow(window);
+        }));
     g_warmListeners.push_back(Event::bus()->m_events.monitor.layoutChanged.listen(warmWindows));
+    g_warmListeners.push_back(Event::bus()->m_events.config.props_refreshed.listen(
+        [](const bool) { g_windowCache.clear(); }));
     g_initialWarm = g_pEventLoopManager->doLaterLock(warmWindows);
 }
 
 void uploadReadyAppIcons() {
-    if (g_loader && iconsEnabled())
-        textureForIcon(g_loader->takeReady());
+    if (!g_loader || !iconsEnabled() || !g_loader->hasReady())
+        return;
+
+    constexpr int MAX_UPLOADS_PER_FRAME = 4;
+    for (int i = 0; i < MAX_UPLOADS_PER_FRAME; ++i) {
+        auto icon = g_loader->takeReady();
+        if (!icon)
+            break;
+        textureForIcon(icon);
+    }
 }
 
 SP<Render::ITexture> appIconTextureForWindow(const PHLWINDOW& window, int sizePx) {
     if (!window || sizePx <= 0)
         return nullptr;
-    const auto RESULT = loader().request({appIdsForWindow(window), sizePx, iconConfig()});
-    return RESULT ? textureForIcon(*RESULT) : nullptr;
+
+    const auto&    APP_ID         = window->metadata().appID();
+    const auto&    INITIAL_APP_ID = window->metadata().initialAppID();
+    const auto     KEY            = reinterpret_cast<uintptr_t>(window.get());
+    const uint64_t GEN            = g_loader ? g_loader->completedGeneration() : 0;
+
+    if (g_loader) {
+        if (const auto IT = g_windowCache.find(KEY); IT != g_windowCache.end()) {
+            const auto& ENTRY = IT->second;
+            if (ENTRY.sizePx == sizePx && ENTRY.generation == GEN && ENTRY.appId == APP_ID &&
+                ENTRY.initialAppId == INITIAL_APP_ID)
+                return ENTRY.texture;
+        }
+    }
+
+    auto&          activeLoader = loader();
+    const uint64_t BEFORE_GEN   = activeLoader.completedGeneration();
+    const auto     RESULT  = activeLoader.request({appIdsForWindow(window), sizePx, iconConfig()});
+    auto           texture = RESULT ? textureForIcon(*RESULT) : nullptr;
+    g_windowCache.insert_or_assign(
+        KEY, SWindowIconCacheEntry{APP_ID, INITIAL_APP_ID, sizePx, BEFORE_GEN, texture});
+    return texture;
 }
 
 void invalidateAppIconCache() {
+    g_windowCache.clear();
     if (g_loader)
-        g_loader->invalidate();
+        g_loader->invalidate(AppIconLookup::SEnvironment::fromProcess());
     warmWindows();
 }
 
 void clearAppIconCache() {
     g_warmListeners.clear();
     g_initialWarm.reset();
+    g_windowCache.clear();
     g_loader.reset();
     g_textureCache.clear();
 }
