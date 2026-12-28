@@ -50,7 +50,7 @@ static bool animationStaggersTiles(EOverviewAnimation animation) {
     return animation == EOverviewAnimation::STAGGERED_FADE_SCALE;
 }
 
-static bool animationUsesWorkspaceZoom(EOverviewAnimation animation) {
+bool animationUsesWorkspaceZoom(EOverviewAnimation animation) {
     return animation == EOverviewAnimation::WORKSPACE_ZOOM;
 }
 
@@ -66,13 +66,20 @@ static double animationDurationMs(bool closing) {
 }
 
 static double easeOutCubic(double t) {
-    t = std::clamp(t, 0.0, 1.0);
-    return 1.0 - std::pow(1.0 - t, 3.0);
+    const double u = 1.0 - std::clamp(t, 0.0, 1.0);
+    return 1.0 - u * u * u;
 }
 
 static double easeInCubic(double t) {
     t = std::clamp(t, 0.0, 1.0);
     return t * t * t;
+}
+
+static double rawProgressForElapsed(double elapsedMs, double durationMs) {
+    if (durationMs <= 0.0)
+        return 1.0;
+
+    return std::clamp(elapsedMs / durationMs, 0.0, 1.0);
 }
 
 static double visibleAmountForElapsed(double elapsedMs, double durationMs, bool closing) {
@@ -81,15 +88,6 @@ static double visibleAmountForElapsed(double elapsedMs, double durationMs, bool 
 
     const auto T = std::clamp(elapsedMs / durationMs, 0.0, 1.0);
     return closing ? 1.0 - easeInCubic(T) : easeOutCubic(T);
-}
-
-static double rawProgressForVisibleAmount(double visible, bool closing) {
-    visible = std::clamp(visible, 0.0, 1.0);
-
-    if (closing)
-        return std::cbrt(1.0 - visible);
-
-    return 1.0 - std::cbrt(1.0 - visible);
 }
 
 static double lerpDouble(double from, double to, double progress) {
@@ -105,6 +103,15 @@ static CBox lerpBox(const CBox& from, const CBox& to, double progress) {
     };
 }
 
+static CBox workspacePanelCellLogical(int index, const SWorkspaceZoomFrame& frame) {
+    index         = std::clamp(index, 0, frame.count - 1);
+    const int col = index % frame.cols;
+    const int row = index / frame.cols;
+
+    return {frame.margin + col * (frame.cellW + frame.gap),
+            frame.margin + row * (frame.cellH + frame.gap), frame.cellW, frame.cellH};
+}
+
 double CWindowOverview::animationVisibleAmount() const {
     const auto ANIMATION = overviewAnimation();
     if (ANIMATION == EOverviewAnimation::NONE)
@@ -113,7 +120,7 @@ double CWindowOverview::animationVisibleAmount() const {
     const auto DURATION =
         animationDurationMs(closing) + (closing ? maxTileAnimationDelayMs() : 0.0);
     const auto ELAPSED =
-        std::chrono::duration<double, std::milli>(Time::steadyNow() - animationStartedAt).count();
+        std::chrono::duration<double, std::milli>(frameNow - animationStartedAt).count();
 
     return visibleAmountForElapsed(ELAPSED, DURATION, closing);
 }
@@ -125,7 +132,7 @@ double CWindowOverview::tileAnimationVisibleAmount(size_t index) const {
 
     const auto DURATION = animationDurationMs(closing);
     const auto ELAPSED =
-        std::chrono::duration<double, std::milli>(Time::steadyNow() - animationStartedAt).count() -
+        std::chrono::duration<double, std::milli>(frameNow - animationStartedAt).count() -
         tileAnimationDelayMs(index);
 
     return visibleAmountForElapsed(ELAPSED, DURATION, closing);
@@ -169,30 +176,68 @@ int CWindowOverview::workspacePanelIndexForWorkspace(const PHLWORKSPACE& workspa
     return std::clamp(workspaceGridCount / 2, 0, std::max(0, workspaceGridCount - 1));
 }
 
-CBox CWindowOverview::workspacePanelCellLogical(int index) const {
-    if (!pMonitor)
-        return {};
+SWorkspaceZoomFrame CWindowOverview::prepareWorkspaceZoomFrame() const {
+    SWorkspaceZoomFrame frame;
+    if (!pMonitor || !animationUsesWorkspaceZoom(overviewAnimation()))
+        return frame;
 
-    const int count = std::max(1, workspaceGridCount);
-    const int cols  = std::max(1, workspaceGridCols);
-    const int rows  = std::max(1, workspaceGridRows);
+    frame.count    = std::max(1, workspaceGridCount);
+    frame.cols     = std::max(1, workspaceGridCols);
+    const int rows = std::max(1, workspaceGridRows);
 
-    index = std::clamp(index, 0, count - 1);
+    frame.margin = static_cast<double>(std::max<Config::INTEGER>(0, *PMARGIN()));
+    frame.gap    = static_cast<double>(std::max<Config::INTEGER>(0, *PANIMATIONWORKSPACEZOOMGAP()));
+    const double areaW = std::max(1.0, pMonitor->m_size.x - frame.margin * 2.0);
+    const double areaH = std::max(1.0, pMonitor->m_size.y - frame.margin * 2.0);
+    frame.cellW        = std::max(1.0, (areaW - frame.gap * (frame.cols - 1)) / frame.cols);
+    frame.cellH        = std::max(1.0, (areaH - frame.gap * (rows - 1)) / rows);
 
-    const double margin = static_cast<double>(std::max<Config::INTEGER>(0, *PMARGIN()));
-    const double gap =
-        static_cast<double>(std::max<Config::INTEGER>(0, *PANIMATIONWORKSPACEZOOMGAP()));
-    const double areaW = std::max(1.0, pMonitor->m_size.x - margin * 2.0);
-    const double areaH = std::max(1.0, pMonitor->m_size.y - margin * 2.0);
-    const double cellW = std::max(1.0, (areaW - gap * (cols - 1)) / cols);
-    const double cellH = std::max(1.0, (areaH - gap * (rows - 1)) / rows);
-    const int    col   = index % cols;
-    const int    row   = index / cols;
+    const auto DURATION = animationDurationMs(closing);
+    const auto ELAPSED =
+        std::chrono::duration<double, std::milli>(frameNow - animationStartedAt).count();
+    const auto RAW   = rawProgressForElapsed(ELAPSED, DURATION);
+    const auto SPLIT = workspaceZoomStageRatio();
 
-    return {margin + col * (cellW + gap), margin + row * (cellH + gap), cellW, cellH};
+    const auto START_WORKSPACE =
+        initialFocusedWorkspace ? initialFocusedWorkspace : pMonitor->m_activeWorkspace;
+    const auto START_CELL =
+        workspacePanelCellLogical(workspacePanelIndexForWorkspace(START_WORKSPACE), frame);
+    const double startScaleX = pMonitor->m_size.x / std::max(1.0, START_CELL.w);
+    const double startScaleY = pMonitor->m_size.y / std::max(1.0, START_CELL.h);
+    const double startX      = -START_CELL.x * startScaleX;
+    const double startY      = -START_CELL.y * startScaleY;
+
+    if (closing) {
+        const auto GATHER_DURATION = 1.0 - SPLIT;
+        if (RAW <= GATHER_DURATION) {
+            frame.inCameraStage = false;
+            frame.stageProgress = easeInCubic(RAW / GATHER_DURATION);
+        } else {
+            frame.inCameraStage         = true;
+            const double cameraProgress = 1.0 - easeInCubic((RAW - GATHER_DURATION) / SPLIT);
+            frame.cameraScaleX          = lerpDouble(startScaleX, 1.0, cameraProgress);
+            frame.cameraScaleY          = lerpDouble(startScaleY, 1.0, cameraProgress);
+            frame.cameraOffsetX         = lerpDouble(startX, 0.0, cameraProgress);
+            frame.cameraOffsetY         = lerpDouble(startY, 0.0, cameraProgress);
+        }
+    } else if (RAW <= SPLIT) {
+        frame.inCameraStage         = true;
+        const double cameraProgress = easeOutCubic(RAW / SPLIT);
+        frame.cameraScaleX          = lerpDouble(startScaleX, 1.0, cameraProgress);
+        frame.cameraScaleY          = lerpDouble(startScaleY, 1.0, cameraProgress);
+        frame.cameraOffsetX         = lerpDouble(startX, 0.0, cameraProgress);
+        frame.cameraOffsetY         = lerpDouble(startY, 0.0, cameraProgress);
+    } else {
+        frame.inCameraStage = false;
+        frame.stageProgress = easeOutCubic((RAW - SPLIT) / (1.0 - SPLIT));
+    }
+
+    frame.valid = true;
+    return frame;
 }
 
-CBox CWindowOverview::workspacePanelBoxForPreview(const SWindowPreview& preview) const {
+CBox CWindowOverview::workspacePanelBoxForPreview(const SWindowPreview&      preview,
+                                                  const SWorkspaceZoomFrame& frame) const {
     if (!preview.window || !pMonitor)
         return {};
 
@@ -202,7 +247,7 @@ CBox CWindowOverview::workspacePanelBoxForPreview(const SWindowPreview& preview)
         return preview.tileLogical;
 
     const auto panelIndex = workspacePanelIndexForWorkspace(preview.window->m_workspace);
-    const auto CELL       = workspacePanelCellLogical(panelIndex);
+    const auto CELL       = workspacePanelCellLogical(panelIndex, frame);
     const auto WIN_POS    = preview.window->positionAnimation()->value();
     const auto WIN_SIZE   = preview.window->sizeAnimation()->value();
     const auto MONITOR_W  = std::max(1.0, SOURCE_MONITOR->m_size.x);
@@ -220,63 +265,29 @@ CBox CWindowOverview::workspacePanelBoxForPreview(const SWindowPreview& preview)
     };
 }
 
-CBox CWindowOverview::workspaceZoomCameraBoxForPanelBox(const CBox& panelBox,
-                                                        double      cameraProgress) const {
-    if (!pMonitor)
-        return panelBox;
-
-    const auto START_WORKSPACE = initialFocusedWorkspace ?
-        initialFocusedWorkspace :
-        (pMonitor ? pMonitor->m_activeWorkspace : nullptr);
-    const auto START_CELL =
-        workspacePanelCellLogical(workspacePanelIndexForWorkspace(START_WORKSPACE));
-    const auto   PROGRESS = std::clamp(cameraProgress, 0.0, 1.0);
-    const auto   VIEWPORT = CBox{0, 0, pMonitor->m_size.x, pMonitor->m_size.y};
-
-    const double startScaleX = VIEWPORT.w / std::max(1.0, START_CELL.w);
-    const double startScaleY = VIEWPORT.h / std::max(1.0, START_CELL.h);
-    const double startX      = VIEWPORT.x - START_CELL.x * startScaleX;
-    const double startY      = VIEWPORT.y - START_CELL.y * startScaleY;
-    const double scaleX      = lerpDouble(startScaleX, 1.0, PROGRESS);
-    const double scaleY      = lerpDouble(startScaleY, 1.0, PROGRESS);
-    const double x           = lerpDouble(startX, 0.0, PROGRESS);
-    const double y           = lerpDouble(startY, 0.0, PROGRESS);
-
-    return {
-        panelBox.x * scaleX + x,
-        panelBox.y * scaleY + y,
-        panelBox.w * scaleX,
-        panelBox.h * scaleY,
-    };
-}
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-CBox CWindowOverview::animatedTileLogicalBox(size_t index, double progress) const {
+CBox CWindowOverview::animatedTileLogicalBox(size_t                     index,
+                                             const SWorkspaceZoomFrame& zoomFrame) const {
     if (index >= previews.size())
         return {};
 
-    if (!animationUsesWorkspaceZoom(overviewAnimation()))
+    if (!zoomFrame.valid)
         return filterTransitionTileLogicalBox(previews[index]);
 
     const auto& PREVIEW = previews[index];
-    const auto  SPLIT   = workspaceZoomStageRatio();
-    const auto  PANEL   = workspacePanelBoxForPreview(PREVIEW);
-    const auto  FINAL   = filterTransitionTileLogicalBox(PREVIEW);
-    const auto  RAW     = rawProgressForVisibleAmount(progress, closing);
+    const auto  PANEL   = workspacePanelBoxForPreview(PREVIEW, zoomFrame);
 
-    if (closing) {
-        const auto GATHER_DURATION = 1.0 - SPLIT;
-        if (RAW <= GATHER_DURATION)
-            return lerpBox(FINAL, PANEL, easeInCubic(RAW / GATHER_DURATION));
-
-        return workspaceZoomCameraBoxForPanelBox(
-            PANEL, 1.0 - easeInCubic((RAW - GATHER_DURATION) / SPLIT));
+    if (zoomFrame.inCameraStage) {
+        return {
+            PANEL.x * zoomFrame.cameraScaleX + zoomFrame.cameraOffsetX,
+            PANEL.y * zoomFrame.cameraScaleY + zoomFrame.cameraOffsetY,
+            PANEL.w * zoomFrame.cameraScaleX,
+            PANEL.h * zoomFrame.cameraScaleY,
+        };
     }
 
-    if (RAW <= SPLIT)
-        return workspaceZoomCameraBoxForPanelBox(PANEL, easeOutCubic(RAW / SPLIT));
-
-    return lerpBox(PANEL, FINAL, easeOutCubic((RAW - SPLIT) / (1.0 - SPLIT)));
+    const auto FINAL = filterTransitionTileLogicalBox(PREVIEW);
+    return closing ? lerpBox(FINAL, PANEL, zoomFrame.stageProgress) :
+                     lerpBox(PANEL, FINAL, zoomFrame.stageProgress);
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -308,12 +319,11 @@ double CWindowOverview::filterTransitionVisibleAmount() const {
         return 1.0;
 
     const auto ELAPSED =
-        std::chrono::duration<double, std::milli>(Time::steadyNow() - filterAnimationStartedAt)
-            .count();
+        std::chrono::duration<double, std::milli>(frameNow - filterAnimationStartedAt).count();
     return easeOutCubic(ELAPSED / DURATION);
 }
 
-bool CWindowOverview::animationComplete() const {
+bool CWindowOverview::animationComplete(std::chrono::steady_clock::time_point now) const {
     const auto ANIMATION = overviewAnimation();
     if (ANIMATION == EOverviewAnimation::NONE)
         return true;
@@ -323,11 +333,16 @@ bool CWindowOverview::animationComplete() const {
         return true;
 
     const auto ELAPSED =
-        std::chrono::duration<double, std::milli>(Time::steadyNow() - animationStartedAt).count();
+        std::chrono::duration<double, std::milli>(now - animationStartedAt).count();
     const auto TOTAL_TIME_MS = DURATION + maxTileAnimationDelayMs();
     return ELAPSED >= TOTAL_TIME_MS;
 }
 
+bool CWindowOverview::shouldFinishClose(std::chrono::steady_clock::time_point now) const {
+    return closing && animationComplete(now);
+}
+
 bool CWindowOverview::isAnimating() const {
-    return !animationComplete() || (filterAnimating && filterTransitionVisibleAmount() < 1.0);
+    return !animationComplete(frameNow) ||
+        (filterAnimating && filterTransitionVisibleAmount() < 1.0);
 }

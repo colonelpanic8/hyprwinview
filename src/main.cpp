@@ -8,6 +8,7 @@
 #include <hyprland/src/config/values/types/StringValue.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 
@@ -20,8 +21,9 @@
 #include "globals.hpp"
 #include "lua_api.hpp"
 #include "overview.hpp"
-#include "settings.hpp"
 #include "overview/keys.hpp"
+#include "overview/labels.hpp"
+#include "settings.hpp"
 #include "workspace/module.hpp"
 
 static CHyprSignalListener renderStage;
@@ -77,8 +79,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             if (!g_pWindowOverview)
                 return;
 
-            if (event.monitor && g_pWindowOverview->pMonitor == event.monitor)
-                g_pWindowOverview->render(event.context->get());
+            if (event.monitor && g_pWindowOverview->pMonitor == event.monitor) {
+                const auto NOW = Time::steadyNow();
+                if (g_pWindowOverview->shouldFinishClose(NOW)) {
+                    CWindowOverview::finishClose();
+                    return;
+                }
+                g_pWindowOverview->render(event.context->get(), NOW);
+            }
         });
 
     monitorRemoved = Event::bus()->m_events.monitor.removed.listen([](const PHLMONITOR& monitor) {
@@ -92,6 +100,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     configReloaded = Event::bus()->m_events.config.reloaded.listen([] {
         Winview::keyOverrides().endReload(!Config::mgr()->getErrors().empty());
         invalidateAppIconCache();
+        clearOverviewLabelCache();
     });
 
     HyprlandAPI::addDispatcherV2(PHANDLE, "hyprwinview:overview", ::onWinviewDispatcher);
@@ -128,6 +137,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     mouseButton.reset();
     resetWindowOverviewInput();
     g_pWindowOverview.reset();
+    clearOverviewLabelCache();
     Winview::shutdownAudioIndicator();
     shutdownWorkspaceOverview();
     clearAppIconCache();

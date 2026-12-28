@@ -1,13 +1,16 @@
 #include "overview.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <exception>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #define private   public
@@ -41,9 +44,9 @@
 #include "settings.hpp"
 #include "config_helpers.hpp"
 #include "overview/animation.hpp"
-
-#include "overview/text.hpp"
 #include "overview/filter.hpp"
+#include "overview/labels.hpp"
+#include "overview/text.hpp"
 #include "winview_pass_element.hpp"
 #include "workspace/render.hpp"
 
@@ -53,22 +56,24 @@ using Winview::trimmedLower;
 
 static constexpr uint64_t DEFAULT_BACKGROUND = PBACKGROUNDDefault;
 
-static std::string        windowTitle(const PHLWINDOW& window) {
+static std::string_view   windowTitleView(const PHLWINDOW& window) {
     if (!window)
-        return "";
+        return {};
 
-    if (!window->metadata().title().empty())
-        return window->metadata().title();
+    const auto& title = window->metadata().title();
+    if (!title.empty())
+        return title;
 
     return window->metadata().initialTitle();
 }
 
-static std::string windowClass(const PHLWINDOW& window) {
+static std::string_view windowClassView(const PHLWINDOW& window) {
     if (!window)
-        return "";
+        return {};
 
-    if (!window->metadata().appID().empty())
-        return window->metadata().appID();
+    const auto& appID = window->metadata().appID();
+    if (!appID.empty())
+        return appID;
 
     return window->metadata().initialAppID();
 }
@@ -77,16 +82,21 @@ static std::string searchableWindowText(const PHLWINDOW& window) {
     if (!window)
         return "";
 
-    return Winview::lowercase(windowTitle(window) + " " + windowClass(window) + " " +
-                              window->metadata().initialTitle() + " " +
-                              window->metadata().initialAppID());
-}
+    const auto  TITLE         = windowTitleView(window);
+    const auto  CLASS         = windowClassView(window);
+    const auto& INITIAL_TITLE = window->metadata().initialTitle();
+    const auto& INITIAL_CLASS = window->metadata().initialAppID();
 
-static bool windowMatchesQuery(const PHLWINDOW& window, const std::vector<std::string>& tokens) {
-    if (tokens.empty())
-        return true;
-
-    return Winview::matchesQuery(searchableWindowText(window), tokens);
+    std::string combined;
+    combined.reserve(TITLE.size() + CLASS.size() + INITIAL_TITLE.size() + INITIAL_CLASS.size() + 3);
+    combined.append(TITLE);
+    combined.push_back(' ');
+    combined.append(CLASS);
+    combined.push_back(' ');
+    combined.append(INITIAL_TITLE);
+    combined.push_back(' ');
+    combined.append(INITIAL_CLASS);
+    return Winview::lowercase(combined);
 }
 
 static int workspaceGridColsForCount(int count) {
@@ -177,9 +187,20 @@ static double edgeSignedMargin(double anchor, double absolute, double relative, 
     return 0.0;
 }
 
+static Vector2D configuredIconAnchor() {
+    static std::string previousPosition;
+    static Vector2D    cachedAnchor{1.0, 1.0};
+    const auto         position = configStringOr(PAPPICONPOSITION(), "bottom right");
+    if (position != previousPosition) {
+        previousPosition = position;
+        cachedAnchor     = iconAnchorFromPosition(position);
+    }
+    return cachedAnchor;
+}
+
 struct SAppIconStyle {
     int        size   = static_cast<int>(std::max<Config::INTEGER>(1, *PAPPICONSIZE()));
-    Vector2D   anchor = iconAnchorFromPosition(configStringOr(PAPPICONPOSITION(), "bottom right"));
+    Vector2D   anchor = configuredIconAnchor();
     Vector2D   margin{static_cast<double>(*PAPPICONMARGINX()),
                     static_cast<double>(*PAPPICONMARGINY())};
     Vector2D   relativeMargin{*PAPPICONMARGINRELX(), *PAPPICONMARGINRELY()};
@@ -250,6 +271,7 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
     pMonitor(monitor), options(options_) {
     animationStartedAt       = Time::steadyNow();
     filterAnimationStartedAt = animationStartedAt;
+    frameNow                 = animationStartedAt;
     filterMode               = options.startInFilterMode;
     initialFocusedWindow     = Desktop::focusState()->window();
     initialFocusedWorkspace  = initialFocusedWindow && initialFocusedWindow->m_workspace ?
@@ -259,8 +281,9 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
     collectWindows();
     rebuildVisiblePreviews(false);
 
-    lastMousePosLocal = g_pInputManager->getMouseCoordsInternal() - pMonitor->m_position;
-    selectedIndex     = hoveredIndex();
+    if (pMonitor)
+        lastMousePosLocal = g_pInputManager->getMouseCoordsInternal() - pMonitor->m_position;
+    selectedIndex = hoveredIndex();
     if (selectedIndex < 0 && !previews.empty())
         selectedIndex = 0;
 
@@ -270,7 +293,10 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
             return;
         }
 
-        info.cancelled     = true;
+        info.cancelled = true;
+        if (!pMonitor)
+            return;
+
         lastMousePosLocal  = g_pInputManager->getMouseCoordsInternal() - pMonitor->m_position;
         const auto HOVERED = hoveredIndex();
         if (HOVERED >= 0)
@@ -287,6 +313,8 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
     touchDownHook = Event::bus()->m_events.input.touch.down.listen(
         [this](const ITouch::SDownEvent& event, Event::SCallbackInfo& info) {
             info.cancelled = true;
+            if (!pMonitor)
+                return;
             selectAt(pMonitor->m_position + event.pos * pMonitor->m_size);
         });
 
@@ -294,10 +322,14 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
         windowsDirty = true;
         damage();
     };
+    auto refreshTitles = [this] {
+        titlesDirty = true;
+        damage();
+    };
     auto& events = Event::bus()->m_events;
     windowChangeHooks.push_back(events.window.open.listen(refreshWindows));
     windowChangeHooks.push_back(events.window.close.listen(refreshWindows));
-    windowChangeHooks.push_back(events.window.title.listen(refreshWindows));
+    windowChangeHooks.push_back(events.window.title.listen(refreshTitles));
     windowChangeHooks.push_back(events.window.class_.listen(refreshWindows));
     windowChangeHooks.push_back(events.window.moveToWorkspace.listen(refreshWindows));
     windowChangeHooks.push_back(events.monitor.layoutChanged.listen(refreshWindows));
@@ -340,12 +372,43 @@ void CWindowOverview::collectWindows() {
             window->m_workspace == CURRENT_WORKSPACE)
             continue;
 
-        allPreviews.push_back({.window = window});
+        allPreviews.push_back({
+            .window         = window,
+            .searchableText = searchableWindowText(window),
+        });
     }
 
     std::ranges::reverse(allPreviews);
     applyWindowOrdering(allPreviews);
     updateWorkspaceGrid();
+}
+
+void CWindowOverview::refreshWindowTitles() {
+    for (auto& preview : allPreviews)
+        preview.searchableText = searchableWindowText(preview.window);
+
+    if (filterQuery.empty())
+        return;
+
+    const auto TOKENS         = Winview::queryTokens(filterQuery);
+    size_t     matchIndex     = 0;
+    bool       matchesChanged = false;
+    for (const auto& preview : allPreviews) {
+        if (!TOKENS.empty() && !Winview::matchesQuery(preview.searchableText, TOKENS))
+            continue;
+        if (matchIndex >= previews.size() || previews[matchIndex].window != preview.window) {
+            matchesChanged = true;
+            break;
+        }
+        ++matchIndex;
+    }
+    if (!matchesChanged && matchIndex != previews.size())
+        matchesChanged = true;
+
+    if (!matchesChanged)
+        return;
+
+    rebuildVisiblePreviews(filterAnimating, false);
 }
 
 void CWindowOverview::updateWorkspaceGrid() {
@@ -374,9 +437,10 @@ void CWindowOverview::updateWorkspaceGrid() {
     workspaceGridRows  = workspaceGridRowsForCount(workspaceGridCount, workspaceGridCols);
 }
 
-void CWindowOverview::rebuildVisiblePreviews(bool animate) {
+void CWindowOverview::rebuildVisiblePreviews(bool animate, bool snapMouseToSelection) {
     auto OLD_PREVIEWS = previews;
     if (filterAnimating) {
+        frameNow = Time::steadyNow();
         for (auto& preview : OLD_PREVIEWS)
             preview.tileLogical = filterTransitionTileLogicalBox(preview);
     }
@@ -388,7 +452,7 @@ void CWindowOverview::rebuildVisiblePreviews(bool animate) {
     const auto TOKENS = Winview::queryTokens(filterQuery);
     previews.clear();
     for (const auto& preview : allPreviews) {
-        if (windowMatchesQuery(preview.window, TOKENS))
+        if (TOKENS.empty() || Winview::matchesQuery(preview.searchableText, TOKENS))
             previews.push_back(preview);
     }
 
@@ -416,6 +480,7 @@ void CWindowOverview::rebuildVisiblePreviews(bool animate) {
 
         filterAnimating          = true;
         filterAnimationStartedAt = Time::steadyNow();
+        frameNow                 = filterAnimationStartedAt;
     } else {
         exitingPreviews.clear();
         filterAnimating = false;
@@ -436,7 +501,12 @@ void CWindowOverview::rebuildVisiblePreviews(bool animate) {
     if (selectedIndex < 0 && !previews.empty())
         selectedIndex = 0;
 
-    if (selectedIndex >= 0)
+    const auto NEW_SELECTED     = selectedIndex >= 0 && selectedIndex < (int)previews.size() ?
+            previews[selectedIndex].window :
+            PHLWINDOW{};
+    const bool selectionChanged = NEW_SELECTED != OLD_SELECTED;
+
+    if (selectedIndex >= 0 && (snapMouseToSelection || selectionChanged))
         lastMousePosLocal = previews[selectedIndex].tileLogical.middle();
 }
 
@@ -490,26 +560,31 @@ int CWindowOverview::hoveredIndex() const {
     return -1;
 }
 
-void CWindowOverview::render(Render::CRenderContext& ctx) {
-    if (closing && animationComplete()) {
-        finishClose();
-        return;
-    }
+void CWindowOverview::render(Render::CRenderContext&               ctx,
+                             std::chrono::steady_clock::time_point now) {
+    frameNow = now;
 
-    if (!pMonitor)
+    if (shouldFinishClose(now) || !pMonitor)
         return;
 
     if (windowsDirty && !closing) {
         windowsDirty = false;
+        titlesDirty  = false;
         collectWindows();
         rebuildVisiblePreviews(false);
+    } else if (titlesDirty && !closing) {
+        titlesDirty = false;
+        refreshWindowTitles();
     }
 
     const double SCALE      = pMonitor->m_scale;
     const auto   ANIMATION  = overviewAnimation();
     const auto   VISIBLE    = animationVisibleAmount();
     const auto   BASE_SCALE = std::clamp<double>(*PANIMATIONSCALE(), 0.01, 1.0);
-    const bool   SETTLED    = !closing && animationComplete();
+    const bool   SETTLED    = !closing && animationComplete(now);
+    const auto   ZOOM_FRAME = !SETTLED && animationUsesWorkspaceZoom(ANIMATION) ?
+          prepareWorkspaceZoomFrame() :
+          SWorkspaceZoomFrame{};
 
     framePreviews.clear();
     framePreviews.reserve(exitingPreviews.size() + previews.size());
@@ -538,7 +613,7 @@ void CWindowOverview::render(Render::CRenderContext& ctx) {
               BASE_SCALE + (1.0 - BASE_SCALE) * TILE_VISIBLE :
               1.0;
         const auto TILE         = SETTLED ? filterTransitionTileLogicalBox(preview) :
-                                            animatedTileLogicalBox(i, TILE_VISIBLE);
+                                            animatedTileLogicalBox(i, ZOOM_FRAME);
         CBox       tilePx       = scaleBoxFromCenter(TILE, TILE_SCALE).scale(SCALE).round();
         framePreviews.push_back({preview.window, tilePx, TILE_VISIBLE, WINDOW_ALPHA,
                                  (int)i == selectedIndex, preview.tileLogical.w * SCALE});
@@ -549,11 +624,10 @@ void CWindowOverview::render(Render::CRenderContext& ctx) {
     const auto MONITOR = pMonitor.lock();
     if (!MONITOR)
         return;
-    const auto NOW = Time::steadyNow();
     for (const auto& preview : framePreviews) {
         CBox globalLogical = preview.tilePx.copy().scale(1.0 / SCALE);
         globalLogical      = globalLogical.translate(MONITOR->m_position);
-        render_window_at_box(ctx, preview.window, MONITOR, NOW, globalLogical,
+        render_window_at_box(ctx, preview.window, MONITOR, frameNow, globalLogical,
                              static_cast<float>(preview.windowAlpha));
     }
 
@@ -563,8 +637,7 @@ void CWindowOverview::render(Render::CRenderContext& ctx) {
     // above would cover them; queue another cursor draw on top. No-op with hardware
     // cursors (renderSoftwareCursorsFor returns early when none are locked).
     if (g_pHyprRenderer->shouldRenderCursor())
-        Pointer::mgr()->renderSoftwareCursorsFor(ctx, pMonitor.lock(), Time::steadyNow(),
-                                                 ctx.m_data.damage);
+        Pointer::mgr()->renderSoftwareCursorsFor(ctx, MONITOR, frameNow, ctx.m_data.damage);
 
     // Windows on inactive workspaces do not necessarily damage this monitor when their
     // contents update. Keep the overview on the monitor's refresh loop so every tile is
@@ -620,7 +693,7 @@ void CWindowOverview::drawForeground(Render::CRenderContext& ctx) {
     const auto TEXT_FONT =
         SHOW_TEXT || SHOW_FILTER ? configStringOr(PWINDOWTEXTFONT(), "Sans") : std::string{};
 
-    labels.beginFrame();
+    auto& labelCache = overviewLabels();
     for (const auto& preview : framePreviews) {
         const auto& tilePx      = preview.tilePx;
         const auto  tileVisible = preview.visible;
@@ -648,17 +721,19 @@ void CWindowOverview::drawForeground(Render::CRenderContext& ctx) {
         if (SHOW_TEXT) {
             const int  PADDING   = TEXT_PADDING;
             const int  MAX_WIDTH = std::max(1, (int)std::round(preview.labelWidthPx - PADDING * 2));
-            const auto TITLE     = windowTitle(preview.window);
-            const auto CLASS     = windowClass(preview.window);
-            std::vector<std::string> lines;
+            const auto TITLE     = windowTitleView(preview.window);
+            const auto CLASS     = windowClassView(preview.window);
+            std::array<std::string_view, 2> lines;
+            size_t                          lineCount = 0;
             if (!TITLE.empty())
-                lines.push_back(TITLE);
+                lines[lineCount++] = TITLE;
             if (!CLASS.empty() && CLASS != TITLE)
-                lines.push_back(CLASS);
+                lines[lineCount++] = CLASS;
 
-            if (!lines.empty()) {
-                const auto TEXT =
-                    labels.textureForLines(lines, TEXT_FONT_SIZE, MAX_WIDTH, TEXT_COLOR, TEXT_FONT);
+            if (lineCount > 0) {
+                const auto TEXT = labelCache.textureForLines(
+                    std::span<const std::string_view>{lines.data(), lineCount}, TEXT_FONT_SIZE,
+                    MAX_WIDTH, TEXT_COLOR, TEXT_FONT);
                 if (TEXT.texture) {
                     const auto LABEL_SCALE =
                         std::min(1.0, std::max(0.0, tilePx.w - PADDING * 2) / TEXT.size.x);
@@ -688,14 +763,16 @@ void CWindowOverview::drawForeground(Render::CRenderContext& ctx) {
         const int FONT_SIZE =
             std::max(1, (int)std::round(static_cast<double>(TEXT_SIZE + 2) * SCALE));
         const int MAX_WIDTH = std::max(1, (int)std::round(pMonitor->m_transformedSize.x * 0.72));
-        std::vector<std::string> lines = {
-            "Filter: " + filterQuery + (filterMode ? "_" : ""),
-        };
+        const std::string promptLine = "Filter: " + filterQuery + (filterMode ? "_" : "");
+        std::array<std::string_view, 2> lines;
+        size_t                          lineCount = 0;
+        lines[lineCount++]                        = promptLine;
         if (previews.empty() && !filterQuery.empty())
-            lines.push_back("No matches");
+            lines[lineCount++] = "No matches";
 
         const auto TEXT =
-            labels.textureForLines(lines, FONT_SIZE, MAX_WIDTH, TEXT_COLOR, TEXT_FONT);
+            labelCache.textureForLines(std::span<const std::string_view>{lines.data(), lineCount},
+                                       FONT_SIZE, MAX_WIDTH, TEXT_COLOR, TEXT_FONT);
         if (TEXT.texture) {
             CBox promptBox{
                 std::round((pMonitor->m_transformedSize.x - TEXT.size.x) / 2.0),
@@ -713,8 +790,6 @@ void CWindowOverview::drawForeground(Render::CRenderContext& ctx) {
         }
     }
 
-    labels.endFrame();
-
     if (filterAnimating && filterTransitionVisibleAmount() >= 1.0) {
         filterAnimating = false;
         exitingPreviews.clear();
@@ -731,7 +806,7 @@ void CWindowOverview::selectHoveredWindow() {
 }
 
 void CWindowOverview::selectAt(const Vector2D& globalPos) {
-    if (closing)
+    if (closing || !pMonitor)
         return;
 
     lastMousePosLocal = globalPos - pMonitor->m_position;
@@ -899,11 +974,11 @@ void CWindowOverview::focusWindow(const PHLWINDOW& window, bool bring, bool repl
 }
 
 void CWindowOverview::finishClose() {
-    const auto MONITOR = pMonitor.lock();
+    const auto MONITOR = g_pWindowOverview ? g_pWindowOverview->pMonitor.lock() : nullptr;
 
     g_pWindowOverview.reset();
 
-    if (MONITOR)
+    if (MONITOR && g_pHyprRenderer)
         g_pHyprRenderer->damageMonitor(MONITOR);
 }
 
@@ -922,6 +997,7 @@ void CWindowOverview::close(bool focusSelection, bool bringSelection,
 
     closing            = true;
     animationStartedAt = Time::steadyNow();
+    frameNow           = animationStartedAt;
 
     PHLWINDOW selectedWindow;
     if (focusSelection && selectedIndex >= 0 && selectedIndex < (int)previews.size())

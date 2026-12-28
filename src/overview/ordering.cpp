@@ -8,17 +8,9 @@ using Winview::configStringOr;
 using Winview::trimmedLower;
 
 #include <algorithm>
-#include <cctype>
-#include <sstream>
 #include <string>
 
-#define private   public
-#define protected public
-#include <hyprland/src/config/ConfigValue.hpp>
-#include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
-#undef private
-#undef protected
 
 struct SWindowOrderingStrategy {
     const char* name;

@@ -3,9 +3,9 @@
 
 #define WLR_USE_UNSTABLE
 
+#include "overview/animation.hpp"
 #include "overview/command.hpp"
 #include "overview/keys.hpp"
-#include "overview/labels.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -27,7 +27,9 @@ class CWindowOverview {
     explicit CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptions options = {});
     ~CWindowOverview();
 
-    void          render(Render::CRenderContext& ctx);
+    bool          shouldFinishClose(std::chrono::steady_clock::time_point now) const;
+    static void   finishClose();
+    void          render(Render::CRenderContext& ctx, std::chrono::steady_clock::time_point now);
     void          drawBackground(Render::CRenderContext& ctx);
     void          drawForeground(Render::CRenderContext& ctx);
     void          damage();
@@ -45,9 +47,10 @@ class CWindowOverview {
 
   private:
     struct SWindowPreview {
-        PHLWINDOW window;
-        CBox      tileLogical;
-        CBox      filterStartLogical;
+        PHLWINDOW   window;
+        CBox        tileLogical;
+        CBox        filterStartLogical;
+        std::string searchableText;
     };
 
     struct SFramePreview {
@@ -60,8 +63,9 @@ class CWindowOverview {
     };
 
     void                collectWindows();
+    void                refreshWindowTitles();
     void                applyWindowOrdering(std::vector<SWindowPreview>& windowPreviews);
-    void                rebuildVisiblePreviews(bool animate);
+    void                rebuildVisiblePreviews(bool animate, bool snapMouseToSelection = true);
     void                updateWorkspaceGrid();
     void                updateLayout();
     int                 hoveredIndex() const;
@@ -74,7 +78,6 @@ class CWindowOverview {
     void                startFilterDeleteRepeat();
     void                stopFilterDeleteRepeat();
     void                setFilterQuery(std::string query, bool animate = true);
-    void                finishClose();
     double              animationVisibleAmount() const;
     double              tileAnimationVisibleAmount(size_t index) const;
     double              tileAnimationDelayMs(size_t index) const;
@@ -82,16 +85,15 @@ class CWindowOverview {
     std::pair<int, int> visualCellForPreviewIndex(int index) const;
     int                 previewIndexForVisualCell(int row, int col) const;
     int                 workspacePanelIndexForWorkspace(const PHLWORKSPACE& workspace) const;
-    CBox                workspacePanelCellLogical(int index) const;
-    CBox                workspacePanelBoxForPreview(const SWindowPreview& preview) const;
-    CBox   workspaceZoomCameraBoxForPanelBox(const CBox& panelBox, double cameraProgress) const;
-    CBox   animatedTileLogicalBox(size_t index, double progress) const;
+    SWorkspaceZoomFrame prepareWorkspaceZoomFrame() const;
+    CBox                workspacePanelBoxForPreview(const SWindowPreview&      preview,
+                                                    const SWorkspaceZoomFrame& frame) const;
+    CBox   animatedTileLogicalBox(size_t index, const SWorkspaceZoomFrame& zoomFrame) const;
     double animatedTileTextureAlpha(size_t index, double progress) const;
     CBox   filterTransitionTileLogicalBox(const SWindowPreview& preview) const;
     double filterTransitionVisibleAmount() const;
-    bool   animationComplete() const;
+    bool   animationComplete(std::chrono::steady_clock::time_point now) const;
 
-    COverviewLabels                       labels;
     std::optional<Winview::SKeyBindings>  keyBindings;
     uint64_t                              keyBindingsGeneration = 0;
     std::vector<SWindowPreview>           allPreviews;
@@ -114,8 +116,10 @@ class CWindowOverview {
     bool                                  filterDeleteHeld   = false;
     bool                                  cursorOverrideSet  = false;
     bool                                  windowsDirty       = false;
+    bool                                  titlesDirty        = false;
     std::chrono::steady_clock::time_point animationStartedAt;
     std::chrono::steady_clock::time_point filterAnimationStartedAt;
+    std::chrono::steady_clock::time_point frameNow;
 
     SP<CEventLoopTimer>                   filterDeleteRepeatTimer;
     CHyprSignalListener                   mouseMoveHook;
