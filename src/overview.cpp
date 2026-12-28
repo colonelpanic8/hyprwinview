@@ -86,6 +86,7 @@ void HTView::show(bool recalculate) {
     if (active_workspace == nullptr)
         return;
 
+    transition.begin();
     if (recalculate) {
         layout->init_position();
     }
@@ -122,11 +123,14 @@ void HTView::hide(bool exit_on_mouse, std::optional<WORKSPACEID> target_workspac
         do_exit_behavior(exit_on_mouse);
     }
 
+    const auto token = transition.begin();
     active = true;
     closing = true;
     navigating = false;
 
-    layout->on_hide([this](auto self) {
+    layout->on_hide([this, token](auto) {
+        if (!transition.is_current(token))
+            return;
         active = false;
         closing = false;
     });
@@ -187,9 +191,11 @@ void HTView::move_id(WORKSPACEID ws_id, bool move_window) {
     }
     warp_window(warp, hovered_window);
 
+    const auto token = transition.begin();
     navigating = true;
-    layout->on_move(get_ws_id(active_workspace), get_ws_id(other_workspace), [this](auto self) {
-        navigating = false;
+    layout->on_move(get_ws_id(active_workspace), get_ws_id(other_workspace), [this, token](auto) {
+        if (transition.is_current(token))
+            navigating = false;
     });
 }
 

@@ -11,6 +11,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "limits.hpp"
+
 using WORKSPACEID = long;
 constexpr WORKSPACEID WORKSPACE_INVALID = -1;
 constexpr unsigned WL_KEYBOARD_KEY_STATE_RELEASED = 0;
@@ -137,6 +139,7 @@ struct Layout {
 };
 
 struct HTView {
+    HT::CTransition transition;
     bool active = false, closing = false, navigating = false;
     std::shared_ptr<Layout> layout = std::make_shared<Layout>();
     PHLMONITOR monitor = std::make_shared<Monitor>();

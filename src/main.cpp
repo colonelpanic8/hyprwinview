@@ -28,6 +28,7 @@
 #include "config.hpp"
 #include "config/ConfigManager.hpp"
 #include "globals.hpp"
+#include "layer.hpp"
 #include "layout/grid.hpp"
 #include "overview.hpp"
 #include "types.hpp"
@@ -92,22 +93,17 @@ static SDispatchResult change_layer(std::string arg, bool move_window) {
     if (cursor_view->layout->layout_name() != "grid")
         return {.success = false, .error = "layers are only supported in grid layout"};
 
-    const int LAYERS = HTConfig::value<Config::INTEGER>("grid:layers");
+    const int LAYERS = HTConfig::positive_int("grid:layers");
     const int LOOP_LAYERS = HTConfig::value<Config::INTEGER>("grid:loop_layers");
     const int original_layer = cursor_view->layout->layer;
 
-    int resulting_layer = original_layer;
-    if (arg[0] == '+' || arg[0] == '-') {
-        resulting_layer += std::stoi(arg);
-    } else {
-        resulting_layer = std::stoi(arg);
-    }
-
-    if (resulting_layer < 0 || resulting_layer >= LAYERS) {
-        if (!LOOP_LAYERS)
-            return {};
-        resulting_layer = ((resulting_layer % LAYERS) + LAYERS) % LAYERS;
-    }
+    const auto requested =
+        HT::targetLayer(arg.empty() ? "+1" : arg, original_layer, LAYERS, LOOP_LAYERS);
+    if (!requested)
+        return {.success = false, .error = requested.error()};
+    if (*requested < 0 || *requested >= LAYERS || cursor_view->closing)
+        return {};
+    const int resulting_layer = static_cast<int>(*requested);
 
     const PHLMONITOR monitor = cursor_view->get_monitor();
     if (monitor == nullptr)
@@ -174,12 +170,12 @@ DISPATCHER(movewindow) {
     const PHTVIEW cursor_view = ht_manager->get_view_from_cursor();
     if (cursor_view == nullptr)
         return {.success = false, .error = "cursor_view is null"};
-    cursor_view->move(arg, true);
     if (arg == "in") {
         return change_layer("-1", true);
     } if (arg == "out") {
         return change_layer("+1", true);
     }
+    cursor_view->move(arg, true);
     return {};
 }
 

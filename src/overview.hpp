@@ -10,6 +10,7 @@
 #include <optional>
 
 #include "layout/layout_base.hpp"
+#include "limits.hpp"
 
 typedef long VIEWID;
 
@@ -18,6 +19,7 @@ class HTView {
     bool closing;
     bool active;
     bool navigating;
+    HT::CTransition transition;
 
     HTView(MONITORID in_monitor_id);
 

@@ -57,6 +57,7 @@ with tempfile.TemporaryDirectory(prefix="hyprtasking-tests-") as directory:
     binary = Path(directory) / "handlers"
     subprocess.run(
         compiler
+        + ["-I", str(ROOT / "src")]
         + ["-std=" + args.standard, "-Wall", "-Wextra", "-Wno-unused-parameter", str(source), "-o", str(binary)]
         + shlex.split(flags),
         check=True,

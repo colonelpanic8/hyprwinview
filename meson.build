@@ -97,3 +97,6 @@ if python.found() and not meson.is_cross_build() and not get_option('local_inclu
     args: files('tests/handlers.py') + ['--standard=' + cpp_standard, '--'] + cpp_compiler.cmd_array()
   )
 endif
+
+test('workspace-limits', executable('workspace-limits', 'tests/workspace_limits.cpp',
+  build_by_default: false))

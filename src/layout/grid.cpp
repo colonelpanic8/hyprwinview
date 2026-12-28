@@ -51,7 +51,7 @@ HTLayoutGrid::HTLayoutGrid(VIEWID new_view_id) : HTLayoutBase(new_view_id) {
 }
 
 // Bit layout: [layer:24][y:20][x:20]. Used purely as an unordered_map key;
-// limits are implicit and not enforced (grid dims are not validated).
+// All three coordinates are bounded by MAX_GRID_DIMENSION.
 long long HTLayoutGrid::pack_slot(int layer, int x, int y) {
     return ((long long)layer << 40) | ((long long)(uint32_t)y << 20) | (long long)(uint32_t)x;
 }
@@ -70,11 +70,9 @@ void HTLayoutGrid::refresh_workspace_cache(
     if (monitor == nullptr)
         return;
 
-    const int ROWS = HTConfig::value<Config::INTEGER>("grid:rows");
-    const int COLS = HTConfig::value<Config::INTEGER>("grid:cols");
-    const int LAYERS = HTConfig::value<Config::INTEGER>("grid:layers");
-    if (ROWS <= 0 || COLS <= 0 || LAYERS <= 0)
-        return;
+    const int ROWS = HTConfig::positive_int("grid:rows");
+    const int COLS = HTConfig::positive_int("grid:cols");
+    const int LAYERS = HTConfig::positive_int("grid:layers");
 
     const auto prior = ws_slot_cache;
 
@@ -238,8 +236,8 @@ std::string HTLayoutGrid::layout_name() {
 
 WORKSPACEID HTLayoutGrid::get_ws_id_in_direction(int x, int y, std::string& direction) {
     const int LOOP = HTConfig::value<Config::INTEGER>("grid:loop");
-    const int ROWS = HTConfig::value<Config::INTEGER>("grid:rows");
-    const int COLS = HTConfig::value<Config::INTEGER>("grid:cols");
+    const int ROWS = HTConfig::positive_int("grid:rows");
+    const int COLS = HTConfig::positive_int("grid:cols");
 
     if (direction == "up") {
         y--;
@@ -265,9 +263,9 @@ void HTLayoutGrid::on_move_swipe(Vector2D delta) {
     if (monitor == nullptr)
         return;
 
-    const float MOVE_DISTANCE = HTConfig::value<Config::FLOAT>("gestures:move_distance");
-    const int ROWS = HTConfig::value<Config::INTEGER>("grid:rows");
-    const int COLS = HTConfig::value<Config::INTEGER>("grid:cols");
+    const float MOVE_DISTANCE = HTConfig::positive_float("gestures:move_distance");
+    const int ROWS = HTConfig::positive_int("grid:rows");
+    const int COLS = HTConfig::positive_int("grid:cols");
     const CBox min_ws = calculate_ws_box(0, 0, HT_VIEW_CLOSED);
     const CBox max_ws = calculate_ws_box(COLS - 1, ROWS - 1, HT_VIEW_CLOSED);
 
@@ -442,8 +440,8 @@ CBox HTLayoutGrid::calculate_ws_box(int x, int y, HTViewStage stage) {
     if (monitor->m_transformedSize.x < 1 || monitor->m_transformedSize.y < 1)
         return {};
 
-    const int ROWS = HTConfig::value<Config::INTEGER>("grid:rows");
-    const int COLS = HTConfig::value<Config::INTEGER>("grid:cols");
+    const int ROWS = HTConfig::positive_int("grid:rows");
+    const int COLS = HTConfig::positive_int("grid:cols");
     const int GAPS_USE_ASPECT_RATIO = HTConfig::value<Config::INTEGER>("grid:gaps_use_aspect_ratio");
     const float GAP_SIZE = HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale;
     const Vector2D gaps = {
@@ -490,8 +488,8 @@ void HTLayoutGrid::build_overview_layout(HTViewStage stage) {
     if (monitor == nullptr)
         return;
 
-    const int ROWS = HTConfig::value<Config::INTEGER>("grid:rows");
-    const int COLS = HTConfig::value<Config::INTEGER>("grid:cols");
+    const int ROWS = HTConfig::positive_int("grid:rows");
+    const int COLS = HTConfig::positive_int("grid:cols");
 
     const PHLMONITOR last_monitor = Desktop::focusState()->monitor();
     Desktop::focusState()->rawMonitorFocus(monitor);

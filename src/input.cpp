@@ -390,7 +390,7 @@ bool HTManager::swipe_update(IPointer::SSwipeUpdateEvent e) {
         return false;
 
     const unsigned int MOVE_FINGERS = HTConfig::value<Config::INTEGER>("gestures:move_fingers");
-    const float OPEN_DISTANCE = HTConfig::value<Config::FLOAT>("gestures:open_distance");
+    const float OPEN_DISTANCE = HTConfig::positive_float("gestures:open_distance");
     const unsigned int OPEN_FINGERS = HTConfig::value<Config::INTEGER>("gestures:open_fingers");
     const int OPEN_POSITIVE = HTConfig::value<Config::INTEGER>("gestures:open_positive");
 
@@ -468,7 +468,7 @@ bool HTManager::swipe_end() {
 
     switch (swipe_state) {
         case HT_SWIPE_OPEN: {
-            const float OPEN_DISTANCE = HTConfig::value<Config::FLOAT>("gestures:open_distance");
+            const float OPEN_DISTANCE = HTConfig::positive_float("gestures:open_distance");
             const float swipe_perc = 1.0 - std::clamp(swipe_amt / OPEN_DISTANCE, 0.01f, 1.0f);
             if (swipe_perc >= 0.5) {
                 cursor_view->show(false);

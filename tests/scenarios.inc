@@ -64,6 +64,11 @@ int main() {
         "unavailable target must pass through"
     );
 
+    view->hide(false);
+    view->show(false);
+    view->layout->offset.warp();
+    check(view->active && !view->closing, "retargeting without initialization ran a stale close");
+
     auto context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     check(context != nullptr, "XKB context must initialize");
     xkb_rule_names names {};
