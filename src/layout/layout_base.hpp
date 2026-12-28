@@ -5,7 +5,9 @@
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/render/Context.hpp>
 #include <hyprutils/math/Box.hpp>
+#include <array>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -18,6 +20,19 @@ enum HTViewStage {
 };
 
 class HTLayoutBase {
+    static constexpr std::string_view LABELS = "1234567890abcdefghijklmnopqrstuvwxyz";
+
+    struct CachedLabel {
+        std::string text;
+        int font_size = 0;
+        int width = 0;
+        Config::INTEGER color = 0;
+        SP<Render::ITexture> texture;
+    };
+
+    std::string label_font;
+    std::array<CachedLabel, LABELS.size()> labels;
+
   protected:
     // Same as monitor_id of the parent view
     VIEWID view_id;

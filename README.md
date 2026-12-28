@@ -118,6 +118,7 @@ hyprctl plugin load "$(realpath libhyprtasking.so)"
     - With `jump.enabled` enabled, press the label shown over a workspace to jump to it
       (`1`-`9`, `0`, then `a`-`z`). Set `jump.show_workspace_names` to display
       workspace names such as `A1` instead of the keyboard jump labels.
+      Keys still follow tile order. Empty slots display their jump key.
     - Release Ctrl, Alt, and Super on all keyboards before pressing a jump label.
       Those modifiers keep compositor shortcuts available. Shift is allowed for keyboard
       layouts that need it to type a label, such as French number keys.
@@ -353,6 +354,11 @@ All options are prefixed with `plugin:hyprtasking:`.
 | `click_drag_threshold` | `int` | Maximum click travel in logical pixels when click-to-drag is enabled. | `6` |
 | `drag_button` | `int` | The mouse button to use to drag windows around | `0x110` |
 | `select_button` | `int` | The mouse button to use to select a workspace | `0x111` |
+| `jump:enabled` | `int` | Show jump labels and select tiles with number and letter keys. Ctrl, Alt, and Super shortcuts stay available. | `false` |
+| `jump:show_workspace_names` | `int` | Display the workspace name when available, keeping the same jump keys. | `false` |
+| `jump:label_size` | `int` | Label font size in logical pixels. | `32` |
+| `jump:label_color` | `int` | Label text color. | `0xFFFFFFFF` |
+| `jump:label_background` | `int` | Label background color. | `0x000000CC` |
 | `gestures:enabled` | `int` | Whether or not to enable gestures | `true` |
 | `gestures:move_fingers` | `int` | The number of fingers to use for the "move" gesture | `3` |
 | `gestures:move_distance` | `float` | How large of a swipe on the touchpad corresponds to the width of a workspace | `300.f` |

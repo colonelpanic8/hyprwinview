@@ -149,15 +149,25 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
     if (view == nullptr || monitor == nullptr || !view->active || view->closing)
         return;
 
-    static constexpr std::string_view LABELS = "1234567890abcdefghijklmnopqrstuvwxyz";
+    static auto font = CConfigValue<std::string>("misc:font_family");
+    if (label_font != *font) {
+        label_font = *font;
+        labels = {};
+    }
+    const bool show_names = HTConfig::value<Config::INTEGER>("jump:show_workspace_names");
     const auto targets = jump_targets();
     const size_t count = std::min(targets.size(), LABELS.size());
 
-    const int font_size = std::max(
-        1,
-        static_cast<int>(HTConfig::value<Config::INTEGER>("jump:label_size") * monitor->m_scale)
+    const auto tile = calculate_ws_box(0, 0, HT_VIEW_OPENED);
+    if (tile.empty())
+        return;
+    const int font_size = std::clamp<double>(
+        HTConfig::value<Config::INTEGER>("jump:label_size") * monitor->m_scale,
+        1.,
+        std::max(1., tile.h / 2)
     );
     const float padding = std::max(4.f, font_size * 0.35f);
+    const int max_width = std::max(1., tile.w - 2 * padding);
     const Config::INTEGER label_color_value = HTConfig::value<Config::INTEGER>("jump:label_color");
     const CHyprColor label_color {label_color_value};
     const CHyprColor background_color {HTConfig::value<Config::INTEGER>("jump:label_background")};
@@ -171,23 +181,25 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
         if (workspace_box.intersection(monitor_box).empty())
             continue;
 
-        // Text rasterization is relatively expensive and these glyphs are immutable for a
-        // given scale/color, so retain one texture per rendered label style.
-        static std::unordered_map<std::string, SP<Render::ITexture>> texture_cache;
-        const std::string texture_key = std::string(1, LABELS[i]) + ":" + std::to_string(font_size)
-            + ":" + std::to_string(label_color_value);
-        auto& texture = texture_cache[texture_key];
-        if (texture == nullptr) {
-            texture = g_pHyprRenderer->renderText(
-                std::string(1, LABELS[i]),
-                label_color,
+        const auto workspace = show_names ? workspace_for_monitor(targets[i], monitor) : nullptr;
+        const auto label = workspace && !workspace->displayName().empty()
+            ? workspace->displayName()
+            : std::string(1, LABELS[i]);
+
+        // One entry per visible key bounds the cache even when workspaces are renamed.
+        auto& cached = labels[i];
+        if (!cached.texture || cached.text != label || cached.font_size != font_size
+            || cached.width != max_width || cached.color != label_color_value) {
+            cached = {
+                label,
                 font_size,
-                false,
-                "",
-                0,
-                700
-            );
+                max_width,
+                label_color_value,
+                g_pHyprRenderer
+                    ->renderText(label, label_color, font_size, false, label_font, max_width, 700)
+            };
         }
+        const auto& texture = cached.texture;
         if (texture == nullptr)
             continue;
 
