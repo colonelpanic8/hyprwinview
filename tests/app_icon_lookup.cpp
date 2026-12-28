@@ -132,5 +132,55 @@ int main(int argc, char** argv) {
     expectPath(findAppIconPath({"tie"}, 48, THEMED), THEME / "48x48/apps/tie.svg");
     expectPath(findAppIconPath({"tie"}, 48, {.theme = "", .source = "gtk", .overrides = ""}),
                DATA / "icons/child/48x48/apps/tie.svg");
+
+    // Legacy fallback must skip indexed themes (directories containing index.theme) while still
+    // finding unindexed icon trees and pixmaps.
+    writeFile(THEME / "48x48/apps/indexed_only.png");
+    resolver.clear();
+    expectMissing(findAppIconPath({"indexed_only"}, 48, FALLBACK));
+    expectPath(findAppIconPath({"legacy"}, 32, FALLBACK), LEGACY / "32x32/apps/legacy.png");
+    expectPath(findAppIconPath({"other"}, 48, FALLBACK), DATA / "pixmaps/other.SVG");
+
+    // Context=Applications directories take precedence over non-application contexts on a tie.
+    const auto CTX_THEME = DATA / "icons/ctxtheme";
+    writeFile(CTX_THEME / "index.theme",
+              "[Icon Theme]\nDirectories=48x48/actions,48x48/apps\n"
+              "[48x48/actions]\nSize=48\nType=Fixed\nContext=Actions\n"
+              "[48x48/apps]\nSize=48\nType=Fixed\nContext=Applications\n");
+    writeFile(CTX_THEME / "48x48/actions/dual.svg");
+    writeFile(CTX_THEME / "48x48/apps/dual.svg");
+    resolver.clear();
+    expectPath(findAppIconPath({"dual"}, 48, {.theme = "ctxtheme", .overrides = ""}),
+               CTX_THEME / "48x48/apps/dual.svg");
+
+    // Same-length rapid rewrite of settings.ini must still be detected by refreshThemes().
+    writeFile(DATA / "icons/abcd/index.theme", INDEX);
+    writeFile(DATA / "icons/abcd/48x48/apps/tie.svg");
+    writeFile(CONFIG / "gtk-3.0/settings.ini", "[Settings]\ngtk-icon-theme-name=test\n");
+    resolver.clear();
+    expectPath(findAppIconPath({"tie"}, 48, {.theme = "", .source = "gtk", .overrides = ""}),
+               THEME / "48x48/apps/tie.svg");
+    writeFile(CONFIG / "gtk-3.0/settings.ini", "[Settings]\ngtk-icon-theme-name=abcd\n");
+    if (!resolver.refreshThemes() || resolver.refreshThemes())
+        throw std::runtime_error("same-length theme rewrite did not report exactly one change");
+    expectPath(findAppIconPath({"tie"}, 48, {.theme = "", .source = "gtk", .overrides = ""}),
+               DATA / "icons/abcd/48x48/apps/tie.svg");
+
+    // SEnvironment snapshot isolation: mutating process env after constructing CResolver must not
+    // affect it, while setEnvironment() explicitly switches snapshots.
+    const auto               SNAPSHOT = AppIconLookup::SEnvironment::fromProcess();
+    AppIconLookup::CResolver isolated(SNAPSHOT);
+    const auto               ALT_DATA = ROOT / "alt_data";
+    writeFile(ALT_DATA / "pixmaps/alt_only.svg");
+    setenv("XDG_DATA_HOME", ALT_DATA.c_str(), 1);
+    setenv("XDG_DATA_DIRS", ALT_DATA.c_str(), 1);
+    setenv("XDG_CONFIG_HOME", (ROOT / "alt_config").c_str(), 1);
+    isolated.clear();
+    expectPath(isolated.find({"tie"}, 48, THEMED), THEME / "48x48/apps/tie.svg");
+    expectMissing(isolated.find({"alt_only"}, 48, FALLBACK));
+    isolated.setEnvironment(AppIconLookup::SEnvironment::fromProcess());
+    expectPath(isolated.find({"alt_only"}, 48, FALLBACK), ALT_DATA / "pixmaps/alt_only.svg");
+    expectMissing(isolated.find({"tie"}, 48, THEMED));
+
     std::cout << "Icon lookup tests passed\n";
 }

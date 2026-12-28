@@ -4,14 +4,18 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <sstream>
 #include <string_view>
+#include <sys/stat.h>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace AppIconLookup {
     using Winview::lowercase;
@@ -20,6 +24,12 @@ namespace AppIconLookup {
     namespace {
         namespace fs = std::filesystem;
 
+        enum class EDirType : uint8_t {
+            Fixed,
+            Scalable,
+            Threshold,
+        };
+
         struct SDesktopEntry {
             std::string id;
             std::string name;
@@ -27,36 +37,83 @@ namespace AppIconLookup {
             std::string icon;
         };
 
+        struct SDesktopIndex {
+            std::vector<SDesktopEntry>              entries;
+            std::unordered_map<std::string, size_t> byKey;
+        };
+
         struct SIconThemeDirectory {
             std::string name;
-            std::string type      = "Threshold";
-            int         size      = 0;
-            int         scale     = 1;
-            int         minSize   = 0;
-            int         maxSize   = 0;
-            int         threshold = 2;
+            EDirType    type        = EDirType::Threshold;
+            int         size        = 0;
+            int         scale       = 1;
+            int         minSize     = 0;
+            int         maxSize     = 0;
+            int         threshold   = 2;
+            int         contextRank = 1;
+        };
+
+        struct SThemeDirEntry {
+            fs::path            path;
+            SIconThemeDirectory dir;
+            size_t              rootIndex   = 0;
+            size_t              dirIndex    = 0;
+            int                 contextRank = 1;
+        };
+
+        struct SScoredDir {
+            int    baseScore = 0;
+            size_t entryIdx  = 0;
         };
 
         struct SIconTheme {
-            std::vector<fs::path>            roots;
-            std::vector<std::string>         inherits;
-            std::vector<SIconThemeDirectory> directories;
+            std::vector<fs::path>                            roots;
+            std::vector<std::string>                         inherits;
+            std::vector<SThemeDirEntry>                      existingDirs;
+            std::unordered_map<int, std::vector<SScoredDir>> dirsBySize;
         };
 
-        using SIniData = std::map<std::string, std::map<std::string, std::string>>;
+        struct SIconFileName {
+            std::string name;
+            bool        isSvg = false;
+        };
+
+        struct SFileStamp {
+            bool   exists   = false;
+            dev_t  dev      = 0;
+            ino_t  ino      = 0;
+            off_t  size     = 0;
+            time_t mtimeSec = 0;
+            long   mtimeNs  = 0;
+            time_t ctimeSec = 0;
+            long   ctimeNs  = 0;
+
+            bool   operator==(const SFileStamp&) const = default;
+        };
+
+        using SIniData      = std::map<std::string, std::map<std::string, std::string>>;
+        using SOverridesMap = std::unordered_map<std::string, std::string>;
 
         struct SResolverState {
+            SEnvironment                                                          env;
             std::unordered_map<std::string, std::optional<SDesktopEntry>>         desktopEntryCache;
             std::unordered_map<std::string, std::optional<std::string>>           iconPathCache;
             std::unordered_map<std::string, std::optional<SIconTheme>>            iconThemeCache;
-            std::optional<std::vector<SDesktopEntry>>                             desktopEntries;
+            std::optional<SDesktopIndex>                                          desktopIndex;
             std::optional<std::unordered_map<std::string, std::vector<fs::path>>> legacyIconIndex;
             std::map<std::pair<std::string, std::string>, std::vector<std::string>> themeNames;
+            std::optional<std::vector<SFileStamp>>         themeConfigStamps;
+            std::unordered_map<std::string, SOverridesMap> overridesCache;
         };
 
         // Prefer a larger raster over upscaling a smaller one whenever the theme
         // provides one; the rendered texture is still capped by app_icon_size.
-        constexpr int            UNDERSIZED_RASTER_PENALTY = 1'000'000;
+        constexpr int UNDERSIZED_RASTER_PENALTY = 1'000'000;
+
+        std::string   envString(const char* name) {
+            const char* VALUE = std::getenv(name);
+            return VALUE ? std::string(VALUE) : std::string{};
+        }
 
         std::vector<std::string> splitList(const std::string& value, char delimiter) {
             std::vector<std::string> result;
@@ -79,75 +136,76 @@ namespace AppIconLookup {
             } catch (...) { return fallback; }
         }
 
-        std::vector<std::string> splitEnvPaths(const char*                     value,
+        EDirType parseDirType(const std::string& value) {
+            const auto LOWER = lowercase(value);
+            if (LOWER == "scalable")
+                return EDirType::Scalable;
+            if (LOWER == "threshold")
+                return EDirType::Threshold;
+            return EDirType::Fixed;
+        }
+
+        std::vector<std::string> splitEnvPaths(std::string_view                value,
                                                const std::vector<std::string>& defaults) {
-            if (!value || std::string_view(value).empty())
+            if (value.empty())
                 return defaults;
 
             std::vector<std::string> paths;
-            std::stringstream        stream(value);
-            std::string              path;
-            while (std::getline(stream, path, ':')) {
-                path = trim(path);
-                if (!path.empty())
-                    paths.push_back(path);
+            size_t                   pos = 0;
+            while (pos <= value.size()) {
+                const auto NEXT = value.find(':', pos);
+                auto       part = trim(value.substr(
+                    pos, NEXT == std::string_view::npos ? std::string_view::npos : NEXT - pos));
+                if (!part.empty())
+                    paths.push_back(std::move(part));
+                if (NEXT == std::string_view::npos)
+                    break;
+                pos = NEXT + 1;
             }
 
             return paths.empty() ? defaults : paths;
         }
 
-        fs::path configHomePath() {
-            const auto XDG_CONFIG_HOME = std::getenv("XDG_CONFIG_HOME");
-            if (XDG_CONFIG_HOME && *XDG_CONFIG_HOME)
-                return XDG_CONFIG_HOME;
-
-            const auto HOME = std::getenv("HOME");
-            return HOME && *HOME ? fs::path(HOME) / ".config" : fs::path{};
+        void appendUniquePath(std::vector<fs::path>& paths, fs::path candidate) {
+            if (candidate.empty())
+                return;
+            if (std::ranges::find(paths, candidate) == paths.end())
+                paths.push_back(std::move(candidate));
         }
 
-        std::vector<fs::path> dataDirs() {
+        fs::path configHomePath(const SEnvironment& env) {
+            if (!env.xdgConfigHome.empty())
+                return env.xdgConfigHome;
+
+            return !env.home.empty() ? fs::path(env.home) / ".config" : fs::path{};
+        }
+
+        std::vector<fs::path> dataDirs(const SEnvironment& env) {
             std::vector<fs::path> dirs;
 
-            const auto            HOME          = std::getenv("HOME");
-            const auto            XDG_DATA_HOME = std::getenv("XDG_DATA_HOME");
-            if (XDG_DATA_HOME && *XDG_DATA_HOME)
-                dirs.emplace_back(XDG_DATA_HOME);
-            else if (HOME && *HOME)
-                dirs.emplace_back(fs::path(HOME) / ".local/share");
+            if (!env.xdgDataHome.empty())
+                appendUniquePath(dirs, env.xdgDataHome);
+            else if (!env.home.empty())
+                appendUniquePath(dirs, fs::path(env.home) / ".local/share");
 
             for (const auto& path :
-                 splitEnvPaths(std::getenv("XDG_DATA_DIRS"), {"/usr/local/share", "/usr/share"}))
-                dirs.emplace_back(path);
+                 splitEnvPaths(env.xdgDataDirs, {"/usr/local/share", "/usr/share"}))
+                appendUniquePath(dirs, path);
 
             return dirs;
         }
 
-        std::vector<fs::path> iconThemeBaseDirs() {
-            auto                  dirs = dataDirs();
+        std::vector<fs::path> iconThemeBaseDirs(const SEnvironment& env) {
+            auto                  dirs = dataDirs(env);
             std::vector<fs::path> bases;
 
-            const auto            HOME = std::getenv("HOME");
-            if (HOME && *HOME)
-                bases.emplace_back(fs::path(HOME) / ".icons");
+            if (!env.home.empty())
+                appendUniquePath(bases, fs::path(env.home) / ".icons");
 
             for (const auto& dir : dirs)
-                bases.emplace_back(dir / "icons");
+                appendUniquePath(bases, dir / "icons");
 
             return bases;
-        }
-
-        std::vector<fs::path> iconRoots() {
-            auto                  dirs = dataDirs();
-            std::vector<fs::path> roots;
-
-            for (const auto& dir : iconThemeBaseDirs())
-                roots.emplace_back(dir);
-
-            for (const auto& dir : dirs) {
-                roots.emplace_back(dir / "pixmaps");
-            }
-
-            return roots;
         }
 
         bool hasImageExtension(const fs::path& path) {
@@ -222,6 +280,58 @@ namespace AppIconLookup {
             return std::nullopt;
         }
 
+        SFileStamp statFileStamp(const fs::path& path) {
+            struct stat st{};
+            if (::stat(path.c_str(), &st) != 0)
+                return {};
+
+            return {
+                .exists   = true,
+                .dev      = st.st_dev,
+                .ino      = st.st_ino,
+                .size     = st.st_size,
+                .mtimeSec = st.st_mtim.tv_sec,
+                .mtimeNs  = st.st_mtim.tv_nsec,
+                .ctimeSec = st.st_ctim.tv_sec,
+                .ctimeNs  = st.st_ctim.tv_nsec,
+            };
+        }
+
+        std::vector<fs::path> themeConfigPaths(const SEnvironment& env) {
+            std::vector<fs::path> paths;
+            const auto            CONFIG_HOME = configHomePath(env);
+            if (CONFIG_HOME.empty())
+                return paths;
+
+            paths.push_back(CONFIG_HOME / "xsettingsd/xsettingsd.conf");
+            if (!env.home.empty())
+                paths.push_back(fs::path(env.home) / ".xsettingsd");
+            paths.push_back(CONFIG_HOME / "gtk-4.0/settings.ini");
+            paths.push_back(CONFIG_HOME / "gtk-3.0/settings.ini");
+            paths.push_back(CONFIG_HOME / "kdeglobals");
+            paths.push_back(CONFIG_HOME / "qt6ct/qt6ct.conf");
+            paths.push_back(CONFIG_HOME / "qt5ct/qt5ct.conf");
+            return paths;
+        }
+
+        std::vector<SFileStamp> captureThemeConfigStamps(const SEnvironment& env) {
+            std::vector<SFileStamp> stamps;
+            const auto              PATHS = themeConfigPaths(env);
+            stamps.reserve(PATHS.size());
+            for (const auto& path : PATHS)
+                stamps.push_back(statFileStamp(path));
+            return stamps;
+        }
+
+        bool isStampPotentiallyRacy(const SFileStamp& stamp, const timespec& now) {
+            if (!stamp.exists)
+                return false;
+            const auto withinWindow = [&](time_t sec) {
+                return sec >= now.tv_sec - 1 && sec <= now.tv_sec + 1;
+            };
+            return withinWindow(stamp.mtimeSec) || withinWindow(stamp.ctimeSec);
+        }
+
         std::optional<SDesktopEntry> parseDesktopFile(const fs::path& path) {
             std::ifstream file(path);
             if (!file)
@@ -266,14 +376,13 @@ namespace AppIconLookup {
             return entry;
         }
 
-        const std::vector<SDesktopEntry>* desktopEntries(SResolverState&        state,
-                                                         const std::stop_token& stop) {
-            if (state.desktopEntries)
-                return &*state.desktopEntries;
+        const SDesktopIndex* desktopIndex(SResolverState& state, const std::stop_token& stop) {
+            if (state.desktopIndex)
+                return &*state.desktopIndex;
 
-            std::vector<SDesktopEntry> entries;
+            SDesktopIndex index;
 
-            for (const auto& dir : dataDirs()) {
+            for (const auto& dir : dataDirs(state.env)) {
                 const auto      APPDIR = dir / "applications";
                 std::error_code ec;
                 if (!fs::exists(APPDIR, ec))
@@ -285,16 +394,27 @@ namespace AppIconLookup {
                      it != end; it.increment(ec)) {
                     if (stop.stop_requested())
                         return nullptr;
-                    if (ec || !it->is_regular_file(ec) || it->path().extension() != ".desktop")
+                    if (ec) {
+                        ec.clear();
+                        continue;
+                    }
+                    std::error_code fileEc;
+                    if (!it->is_regular_file(fileEc) || it->path().extension() != ".desktop")
                         continue;
 
-                    if (auto entry = parseDesktopFile(it->path()))
-                        entries.push_back(*entry);
+                    if (auto entry = parseDesktopFile(it->path())) {
+                        const size_t IDX = index.entries.size();
+                        if (!entry->id.empty())
+                            index.byKey.try_emplace(lowercase(entry->id), IDX);
+                        if (!entry->startupWMClass.empty())
+                            index.byKey.try_emplace(lowercase(entry->startupWMClass), IDX);
+                        index.entries.push_back(std::move(*entry));
+                    }
                 }
             }
 
-            state.desktopEntries = std::move(entries);
-            return &*state.desktopEntries;
+            state.desktopIndex = std::move(index);
+            return &*state.desktopIndex;
         }
 
         std::optional<SDesktopEntry> findDesktopEntry(SResolverState&        state,
@@ -305,8 +425,8 @@ namespace AppIconLookup {
             if (const auto IT = cache.find(KEY); IT != cache.end())
                 return IT->second;
 
-            for (const auto& dir : dataDirs()) {
-                for (const auto& candidate : {appId, lowercase(appId)}) {
+            for (const auto& dir : dataDirs(state.env)) {
+                for (const auto& candidate : {appId, KEY}) {
                     const auto      PATH = dir / "applications" / (candidate + ".desktop");
                     std::error_code ec;
                     if (!fs::is_regular_file(PATH, ec))
@@ -318,15 +438,14 @@ namespace AppIconLookup {
                 }
             }
 
-            const auto* entries = desktopEntries(state, stop);
-            if (!entries)
+            const auto* index = desktopIndex(state, stop);
+            if (!index)
                 return std::nullopt;
 
-            for (const auto& entry : *entries) {
-                if (lowercase(entry.id) == KEY || lowercase(entry.startupWMClass) == KEY) {
-                    cache.emplace(KEY, entry);
-                    return entry;
-                }
+            if (const auto IT = index->byKey.find(KEY); IT != index->byKey.end()) {
+                const auto& ENTRY = index->entries[IT->second];
+                cache.emplace(KEY, ENTRY);
+                return ENTRY;
             }
 
             cache.emplace(KEY, std::nullopt);
@@ -344,30 +463,29 @@ namespace AppIconLookup {
             return withoutExtension.string();
         }
 
-        std::vector<std::string> iconFileNames(const std::string& iconName) {
+        std::vector<SIconFileName> iconFileNames(const std::string& iconName) {
             const fs::path ICON(iconName);
             const auto     EXT = lowercase(ICON.extension().string());
             if ((EXT == ".png" || EXT == ".svg") && ICON.filename() == ICON)
-                return {iconName};
+                return {{iconName, EXT == ".svg"}};
 
-            return {iconName + ".svg", iconName + ".png"};
+            return {{iconName + ".svg", true}, {iconName + ".png", false}};
         }
 
         int iconDirectoryDistance(const SIconThemeDirectory& dir, int sizePx) {
-            const auto TYPE      = lowercase(dir.type);
-            const int  SCALE     = std::max(1, dir.scale);
-            const int  SIZE      = dir.size * SCALE;
-            const int  MIN_SIZE  = dir.minSize * SCALE;
-            const int  MAX_SIZE  = dir.maxSize * SCALE;
-            const int  THRESHOLD = dir.threshold * SCALE;
+            const int SCALE     = std::max(1, dir.scale);
+            const int SIZE      = dir.size * SCALE;
+            const int MIN_SIZE  = dir.minSize * SCALE;
+            const int MAX_SIZE  = dir.maxSize * SCALE;
+            const int THRESHOLD = dir.threshold * SCALE;
 
-            if (TYPE == "scalable") {
+            if (dir.type == EDirType::Scalable) {
                 if (sizePx >= MIN_SIZE && sizePx <= MAX_SIZE)
                     return 0;
                 return std::min(std::abs(sizePx - MIN_SIZE), std::abs(sizePx - MAX_SIZE));
             }
 
-            if (TYPE == "threshold") {
+            if (dir.type == EDirType::Threshold) {
                 if (std::abs(sizePx - SIZE) <= THRESHOLD)
                     return 0;
                 return std::abs(sizePx - SIZE) - THRESHOLD;
@@ -378,6 +496,16 @@ namespace AppIconLookup {
 
         int iconDirectoryNominalSize(const SIconThemeDirectory& dir) {
             return dir.size * std::max(1, dir.scale);
+        }
+
+        int iconDirectoryBaseScore(const SIconThemeDirectory& dir, int sizePx) {
+            const bool SCALABLE   = dir.type == EDirType::Scalable;
+            const int  DISTANCE   = iconDirectoryDistance(dir, sizePx);
+            const int  NOMINAL    = SCALABLE ? sizePx : iconDirectoryNominalSize(dir);
+            const bool UNDERSIZED = !SCALABLE && NOMINAL > 0 && NOMINAL < sizePx;
+
+            return DISTANCE * 1000 + (UNDERSIZED ? UNDERSIZED_RASTER_PENALTY : 0) +
+                (NOMINAL >= sizePx ? 0 : 50);
         }
 
         int fallbackSizeFromPath(const fs::path& path) {
@@ -419,8 +547,8 @@ namespace AppIconLookup {
                 (nominalSize >= sizePx ? 0 : 50);
         }
 
-        const std::optional<SIconTheme>& loadIconTheme(SResolverState&    state,
-                                                       const std::string& themeName) {
+        std::optional<SIconTheme>& loadIconTheme(SResolverState&    state,
+                                                 const std::string& themeName) {
             auto&       cache     = state.iconThemeCache;
             const auto& CACHE_KEY = themeName;
             if (const auto IT = cache.find(CACHE_KEY); IT != cache.end())
@@ -429,7 +557,7 @@ namespace AppIconLookup {
             SIconTheme              theme;
             std::optional<fs::path> indexPath;
 
-            for (const auto& base : iconThemeBaseDirs()) {
+            for (const auto& base : iconThemeBaseDirs(state.env)) {
                 const auto      ROOT = base / themeName;
                 std::error_code ec;
                 if (!fs::is_directory(ROOT, ec))
@@ -440,9 +568,8 @@ namespace AppIconLookup {
                     indexPath = ROOT / "index.theme";
             }
 
-            if (theme.roots.empty()) {
+            if (theme.roots.empty())
                 return cache.emplace(CACHE_KEY, std::nullopt).first->second;
-            }
 
             if (indexPath) {
                 const auto DATA = parseIniFile(*indexPath);
@@ -453,6 +580,7 @@ namespace AppIconLookup {
 
                     if (const auto DIRS = IT->second.find("Directories");
                         DIRS != IT->second.end()) {
+                        size_t dirIndex = 0;
                         for (const auto& dirName : splitList(DIRS->second, ',')) {
                             const auto DIR_SECTION = DATA.find(dirName);
                             if (DIR_SECTION == DATA.end())
@@ -468,7 +596,7 @@ namespace AppIconLookup {
                                 dir.scale = std::max(1, parseInt(SCALE->second, 1));
                             if (const auto TYPE = DIR_SECTION->second.find("Type");
                                 TYPE != DIR_SECTION->second.end())
-                                dir.type = TYPE->second;
+                                dir.type = parseDirType(TYPE->second);
                             if (const auto MIN = DIR_SECTION->second.find("MinSize");
                                 MIN != DIR_SECTION->second.end())
                                 dir.minSize = parseInt(MIN->second, dir.size);
@@ -482,16 +610,49 @@ namespace AppIconLookup {
                             if (const auto THRESHOLD = DIR_SECTION->second.find("Threshold");
                                 THRESHOLD != DIR_SECTION->second.end())
                                 dir.threshold = parseInt(THRESHOLD->second, 2);
+                            if (const auto CONTEXT = DIR_SECTION->second.find("Context");
+                                CONTEXT != DIR_SECTION->second.end() &&
+                                lowercase(CONTEXT->second) == "applications")
+                                dir.contextRank = 0;
 
                             if (iconDirectoryNominalSize(dir) > 0 ||
-                                lowercase(dir.type) == "scalable")
-                                theme.directories.push_back(dir);
+                                dir.type == EDirType::Scalable) {
+                                for (size_t rootIdx = 0; rootIdx < theme.roots.size(); ++rootIdx) {
+                                    const auto      DIR_PATH = theme.roots[rootIdx] / dir.name;
+                                    std::error_code ec;
+                                    if (fs::is_directory(DIR_PATH, ec)) {
+                                        theme.existingDirs.push_back(
+                                            {DIR_PATH, dir, rootIdx, dirIndex, dir.contextRank});
+                                    }
+                                }
+                                ++dirIndex;
+                            }
                         }
                     }
                 }
             }
 
             return cache.emplace(CACHE_KEY, std::move(theme)).first->second;
+        }
+
+        const std::vector<SScoredDir>& sortedThemeDirs(SIconTheme& theme, int sizePx) {
+            if (const auto IT = theme.dirsBySize.find(sizePx); IT != theme.dirsBySize.end())
+                return IT->second;
+
+            std::vector<SScoredDir> scored;
+            scored.reserve(theme.existingDirs.size());
+            for (size_t i = 0; i < theme.existingDirs.size(); ++i) {
+                scored.push_back({iconDirectoryBaseScore(theme.existingDirs[i].dir, sizePx), i});
+            }
+
+            std::ranges::sort(scored, [&](const SScoredDir& lhs, const SScoredDir& rhs) {
+                const auto& A = theme.existingDirs[lhs.entryIdx];
+                const auto& B = theme.existingDirs[rhs.entryIdx];
+                return std::tie(lhs.baseScore, A.contextRank, A.rootIndex, A.dirIndex) <
+                    std::tie(rhs.baseScore, B.contextRank, B.rootIndex, B.dirIndex);
+            });
+
+            return theme.dirsBySize.emplace(sizePx, std::move(scored)).first->second;
         }
 
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -504,42 +665,45 @@ namespace AppIconLookup {
 
             visited.insert(VISIT_KEY);
 
-            const auto& THEME = loadIconTheme(state, themeName);
-            if (!THEME)
+            auto& themeOpt = loadIconTheme(state, themeName);
+            if (!themeOpt)
                 return std::nullopt;
 
+            auto&                   theme            = *themeOpt;
+            const auto&             ORDERED_DIRS     = sortedThemeDirs(theme, sizePx);
+            const auto              FILE_NAMES       = iconFileNames(iconName);
+            const int               MIN_FILE_PENALTY = FILE_NAMES.front().isSvg ? 0 : 10;
             std::optional<fs::path> bestPath;
-            int                     bestScore  = std::numeric_limits<int>::max();
-            const auto              FILE_NAMES = iconFileNames(iconName);
-            for (const auto& dir : THEME->directories) {
-                const bool SCALABLE = lowercase(dir.type) == "scalable";
-                const int  DISTANCE = iconDirectoryDistance(dir, sizePx);
-                const int  NOMINAL  = SCALABLE ? sizePx : iconDirectoryNominalSize(dir);
+            int                     bestScore = std::numeric_limits<int>::max();
 
-                for (const auto& root : THEME->roots) {
-                    for (const auto& fileName : FILE_NAMES) {
-                        const int SCORE = DISTANCE * 1000 +
-                            iconFileTieBreakScore(fileName, NOMINAL, sizePx, SCALABLE);
-                        if (SCORE >= bestScore)
-                            continue;
+            for (const auto& [BASE_SCORE, ENTRY_IDX] : ORDERED_DIRS) {
+                if (BASE_SCORE + MIN_FILE_PENALTY >= bestScore)
+                    break;
 
-                        const auto      PATH = root / dir.name / fileName;
-                        std::error_code ec;
-                        if (!fs::is_regular_file(PATH, ec))
-                            continue;
+                const auto& ENTRY = theme.existingDirs[ENTRY_IDX];
+                for (const auto& file : FILE_NAMES) {
+                    const int SCORE = BASE_SCORE + (file.isSvg ? 0 : 10);
+                    if (SCORE >= bestScore)
+                        continue;
 
-                        bestScore = SCORE;
-                        bestPath  = PATH;
-                        if (bestScore == 0)
-                            return bestPath;
-                    }
+                    const auto      PATH = ENTRY.path / file.name;
+                    std::error_code ec;
+                    if (!fs::is_regular_file(PATH, ec))
+                        continue;
+
+                    bestScore = SCORE;
+                    bestPath  = PATH;
+                    if (bestScore == 0)
+                        return bestPath;
                 }
             }
 
             if (bestPath)
                 return bestPath;
 
-            for (const auto& inherited : THEME->inherits) {
+            // Copy inherits in case recursive loadIconTheme() rehashes state.iconThemeCache.
+            const auto INHERITS = theme.inherits;
+            for (const auto& inherited : INHERITS) {
                 if (auto path = findIconInTheme(state, iconName, inherited, sizePx, visited))
                     return path;
             }
@@ -550,17 +714,16 @@ namespace AppIconLookup {
             return std::nullopt;
         }
 
-        std::optional<std::string> gtkIconThemeName() {
-            const auto CONFIG_HOME = configHomePath();
+        std::optional<std::string> gtkIconThemeName(const SEnvironment& env) {
+            const auto CONFIG_HOME = configHomePath(env);
             if (CONFIG_HOME.empty())
                 return std::nullopt;
 
             if (auto value = xsettingsIconThemeName(CONFIG_HOME / "xsettingsd/xsettingsd.conf"))
                 return value;
 
-            const auto HOME = std::getenv("HOME");
-            if (HOME && *HOME) {
-                if (auto value = xsettingsIconThemeName(fs::path(HOME) / ".xsettingsd"))
+            if (!env.home.empty()) {
+                if (auto value = xsettingsIconThemeName(fs::path(env.home) / ".xsettingsd"))
                     return value;
             }
 
@@ -573,14 +736,12 @@ namespace AppIconLookup {
             return std::nullopt;
         }
 
-        std::optional<std::string> qtIconThemeName() {
-            const auto CONFIG_HOME = configHomePath();
+        std::optional<std::string> qtIconThemeName(const SEnvironment& env) {
+            const auto CONFIG_HOME = configHomePath(env);
             if (CONFIG_HOME.empty())
                 return std::nullopt;
 
-            const auto        QT_PLATFORM_THEME = std::getenv("QT_QPA_PLATFORMTHEME");
-            const std::string PLATFORM_THEME =
-                lowercase(QT_PLATFORM_THEME ? QT_PLATFORM_THEME : "");
+            const std::string     PLATFORM_THEME = lowercase(env.qtPlatformTheme);
             std::vector<fs::path> paths;
             if (PLATFORM_THEME.contains("qt6ct"))
                 paths = {CONFIG_HOME / "qt6ct/qt6ct.conf", CONFIG_HOME / "qt5ct/qt5ct.conf",
@@ -622,7 +783,12 @@ namespace AppIconLookup {
             return SOURCE == "none" || SOURCE == "legacy";
         }
 
-        std::vector<std::string> readConfiguredThemeNames(const SConfig& config) {
+        bool usesThemeConfigFiles(const SConfig& config) {
+            return config.theme.empty() && !themeLookupDisabled(config);
+        }
+
+        std::vector<std::string> readConfiguredThemeNames(const SEnvironment& env,
+                                                          const SConfig&      config) {
             std::vector<std::string> themes;
 
             appendUnique(themes, config.theme);
@@ -634,29 +800,27 @@ namespace AppIconLookup {
 
             const std::string SOURCE = lowercase(config.source);
             if (SOURCE == "gtk") {
-                appendUnique(themes, gtkIconThemeName());
+                appendUnique(themes, gtkIconThemeName(env));
                 return themes;
             }
 
             if (SOURCE == "qt") {
-                appendUnique(themes, qtIconThemeName());
+                appendUnique(themes, qtIconThemeName(env));
                 return themes;
             }
 
-            const auto        DESKTOP_ENV     = std::getenv("XDG_CURRENT_DESKTOP");
-            const auto        PLATFORM_ENV    = std::getenv("QT_QPA_PLATFORMTHEME");
-            const std::string CURRENT_DESKTOP = lowercase(DESKTOP_ENV ? DESKTOP_ENV : "");
-            const std::string PLATFORM_THEME  = lowercase(PLATFORM_ENV ? PLATFORM_ENV : "");
+            const std::string CURRENT_DESKTOP = lowercase(env.xdgCurrentDesktop);
+            const std::string PLATFORM_THEME  = lowercase(env.qtPlatformTheme);
             const bool        QT_FIRST        = CURRENT_DESKTOP.contains("kde") ||
                 CURRENT_DESKTOP.contains("lxqt") || PLATFORM_THEME.contains("qt") ||
                 PLATFORM_THEME.contains("kde");
 
             if (QT_FIRST) {
-                appendUnique(themes, qtIconThemeName());
-                appendUnique(themes, gtkIconThemeName());
+                appendUnique(themes, qtIconThemeName(env));
+                appendUnique(themes, gtkIconThemeName(env));
             } else {
-                appendUnique(themes, gtkIconThemeName());
-                appendUnique(themes, qtIconThemeName());
+                appendUnique(themes, gtkIconThemeName(env));
+                appendUnique(themes, qtIconThemeName(env));
             }
 
             return themes;
@@ -667,7 +831,10 @@ namespace AppIconLookup {
             const auto KEY = std::pair{config.theme, config.source};
             if (const auto IT = state.themeNames.find(KEY); IT != state.themeNames.end())
                 return IT->second;
-            return state.themeNames.emplace(KEY, readConfiguredThemeNames(config)).first->second;
+            if (!state.themeConfigStamps && usesThemeConfigFiles(config))
+                state.themeConfigStamps = captureThemeConfigStamps(state.env);
+            return state.themeNames.emplace(KEY, readConfiguredThemeNames(state.env, config))
+                .first->second;
         }
 
         std::string themeCacheKeyPart(const std::vector<std::string>& themes) {
@@ -703,19 +870,49 @@ namespace AppIconLookup {
                 return &*state.legacyIconIndex;
 
             std::unordered_map<std::string, std::vector<fs::path>> index;
-            for (const auto& root : iconRoots()) {
+            auto walkRoot = [&](const fs::path& root, bool skipIndexedThemes) -> bool {
+                std::error_code rootEc;
+                if (!fs::is_directory(root, rootEc))
+                    return true;
+
                 std::error_code ec;
                 for (fs::recursive_directory_iterator
                          it(root, fs::directory_options::skip_permission_denied, ec),
                      end;
                      it != end; it.increment(ec)) {
                     if (stop.stop_requested())
-                        return nullptr;
-                    if (ec || !hasImageExtension(it->path()) || !it->is_regular_file(ec))
+                        return false;
+                    if (ec) {
+                        ec.clear();
+                        continue;
+                    }
+                    if (skipIndexedThemes && it.depth() == 0) {
+                        std::error_code dirEc;
+                        if (it->is_directory(dirEc)) {
+                            std::error_code indexEc;
+                            if (fs::is_regular_file(it->path() / "index.theme", indexEc)) {
+                                it.disable_recursion_pending();
+                                continue;
+                            }
+                        }
+                    }
+                    std::error_code fileEc;
+                    if (!hasImageExtension(it->path()) || !it->is_regular_file(fileEc))
                         continue;
                     index[it->path().stem().string()].push_back(it->path());
                 }
+                return true;
+            };
+
+            for (const auto& base : iconThemeBaseDirs(state.env)) {
+                if (!walkRoot(base, true))
+                    return nullptr;
             }
+            for (const auto& dir : dataDirs(state.env)) {
+                if (!walkRoot(dir / "pixmaps", false))
+                    return nullptr;
+            }
+
             state.legacyIconIndex = std::move(index);
             return &*state.legacyIconIndex;
         }
@@ -777,36 +974,64 @@ namespace AppIconLookup {
             return RESULT;
         }
 
-        std::optional<std::string> iconOverrideForAppId(const std::string& appId,
-                                                        const SConfig&     config) {
-            const auto KEY = lowercase(appId);
-            for (const auto& entry : splitList(config.overrides, ',')) {
+        const SOverridesMap& parsedOverrides(SResolverState& state, const std::string& raw) {
+            if (const auto IT = state.overridesCache.find(raw); IT != state.overridesCache.end())
+                return IT->second;
+
+            SOverridesMap parsed;
+            for (const auto& entry : splitList(raw, ',')) {
                 const auto EQUAL = entry.find('=');
                 if (EQUAL == std::string::npos)
                     continue;
 
-                if (Winview::trimmedLower(entry.substr(0, EQUAL)) == KEY) {
-                    auto ICON = trim(entry.substr(EQUAL + 1));
-                    if (!ICON.empty())
-                        return ICON;
-                }
+                auto key  = Winview::trimmedLower(entry.substr(0, EQUAL));
+                auto icon = trim(entry.substr(EQUAL + 1));
+                if (!key.empty() && !icon.empty())
+                    parsed.try_emplace(std::move(key), std::move(icon));
             }
+
+            return state.overridesCache.emplace(raw, std::move(parsed)).first->second;
+        }
+
+        std::optional<std::string> iconOverrideForAppId(SResolverState&    state,
+                                                        const std::string& appId,
+                                                        const SConfig&     config) {
+            if (config.overrides.empty())
+                return std::nullopt;
+
+            const auto& OVERRIDES = parsedOverrides(state, config.overrides);
+            if (const auto IT = OVERRIDES.find(lowercase(appId)); IT != OVERRIDES.end())
+                return IT->second;
 
             return std::nullopt;
         }
 
     }
 
+    SEnvironment SEnvironment::fromProcess() {
+        return {
+            .home              = envString("HOME"),
+            .xdgConfigHome     = envString("XDG_CONFIG_HOME"),
+            .xdgDataHome       = envString("XDG_DATA_HOME"),
+            .xdgDataDirs       = envString("XDG_DATA_DIRS"),
+            .xdgCurrentDesktop = envString("XDG_CURRENT_DESKTOP"),
+            .qtPlatformTheme   = envString("QT_QPA_PLATFORMTHEME"),
+        };
+    }
+
     struct CResolver::SState : SResolverState {};
 
-    CResolver::CResolver() : m_state(std::make_unique<SState>()) {}
+    CResolver::CResolver(SEnvironment environment) : m_state(std::make_unique<SState>()) {
+        m_state->env = std::move(environment);
+    }
+
     CResolver::~CResolver() = default;
 
     std::optional<std::string> CResolver::find(const std::vector<std::string>& appIds, int sizePx,
                                                const SConfig& config, const std::stop_token& stop) {
         auto& state = *m_state;
         for (const auto& appId : appIds) {
-            if (auto overrideIcon = iconOverrideForAppId(appId, config)) {
+            if (auto overrideIcon = iconOverrideForAppId(state, appId, config)) {
                 if (auto path = findIconPath(state, *overrideIcon, sizePx, config, stop))
                     return path;
             }
@@ -826,21 +1051,50 @@ namespace AppIconLookup {
     }
 
     bool CResolver::refreshThemes() {
+        auto& state = *m_state;
+        if (state.themeNames.empty())
+            return false;
+
+        const bool ANY_CONFIG_BACKED = std::ranges::any_of(state.themeNames, [](const auto& item) {
+            return usesThemeConfigFiles(
+                {.theme = item.first.first, .source = item.first.second, .overrides = ""});
+        });
+        if (!ANY_CONFIG_BACKED)
+            return false;
+
+        auto     currentStamps = captureThemeConfigStamps(state.env);
+        timespec now{};
+        ::clock_gettime(CLOCK_REALTIME, &now);
+        const bool RACY = std::ranges::any_of(currentStamps, [&](const SFileStamp& stamp) {
+            return isStampPotentiallyRacy(stamp, now);
+        });
+        if (state.themeConfigStamps && *state.themeConfigStamps == currentStamps && !RACY)
+            return false;
+
+        state.themeConfigStamps = std::move(currentStamps);
+
         bool changed = false;
-        for (auto& [key, names] : m_state->themeNames) {
+        for (auto& [key, names] : state.themeNames) {
             auto current = readConfiguredThemeNames(
-                {.theme = key.first, .source = key.second, .overrides = ""});
+                state.env, {.theme = key.first, .source = key.second, .overrides = ""});
             if (current != names) {
                 names   = std::move(current);
                 changed = true;
             }
         }
         if (changed)
-            m_state->iconPathCache.clear();
+            state.iconPathCache.clear();
         return changed;
     }
 
+    void CResolver::setEnvironment(SEnvironment environment) {
+        *m_state     = {};
+        m_state->env = std::move(environment);
+    }
+
     void CResolver::clear() {
-        *m_state = {};
+        auto env     = std::move(m_state->env);
+        *m_state     = {};
+        m_state->env = std::move(env);
     }
 }

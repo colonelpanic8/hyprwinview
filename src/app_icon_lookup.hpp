@@ -9,6 +9,18 @@
 #include <vector>
 
 namespace AppIconLookup {
+    struct SEnvironment {
+        std::string         home;
+        std::string         xdgConfigHome;
+        std::string         xdgDataHome;
+        std::string         xdgDataDirs;
+        std::string         xdgCurrentDesktop;
+        std::string         qtPlatformTheme;
+
+        static SEnvironment fromProcess();
+        auto                operator<=>(const SEnvironment&) const = default;
+    };
+
     struct SConfig {
         std::string theme;
         std::string source = "auto";
@@ -20,13 +32,14 @@ namespace AppIconLookup {
     // A stopped lookup returns nothing and caches nothing derived from a partial scan.
     class CResolver {
       public:
-        CResolver();
+        explicit CResolver(SEnvironment environment = SEnvironment::fromProcess());
         ~CResolver();
 
         std::optional<std::string> find(const std::vector<std::string>& appIds, int sizePx,
                                         const SConfig& config, const std::stop_token& stop = {});
         // Re-reads GTK/Qt theme settings; true when a cached theme list changed.
         bool refreshThemes();
+        void setEnvironment(SEnvironment environment);
         void clear();
 
       private:
