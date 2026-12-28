@@ -2,11 +2,13 @@
 
 ## Unreleased
 
-- Keep key presses and scrolling in the window overview away from the application behind it. Hyprland binds, including media keys, now also work while filtering.
+- Keep key presses and scrolling in the window overview away from the application behind it, and use vertical scrolling to step through windows. Hyprland binds, including media keys, now also work while filtering.
 - Repeat selection movement while a key is held, using the keyboard's configured repeat rate and delay.
-- Group window overview settings into `animations`, `window_text`, `app_icon`, `audio_icon` and `keys` tables. The flat names still work.
+- Group window overview settings into `animations`, `window_text`, `app_icon`, `audio_icon`, and `keys` tables, dropping the legacy flat setting names (`bg_col`, `keys_go`, `show_*`, etc.).
 - Change the default window overview animation from `workspace_zoom` to `fade_scale`. Set `animations = { style = "workspace_zoom" }` to keep the old one.
-- Rewrite the README and add a demo.
+- Fix opaque windows fading through solid black when the window overview opens, closes, or filters.
+- Draw window overview borders as frames, so their color no longer shows through translucent windows.
+- Expand the README with inline-commented configuration for both window and workspace overviews and a 60 fps demo.
 - Integrate Hyprtasking's grid and linear layouts while keeping both Lua APIs and configuration namespaces.
 - Keep key and button releases paired across mode switches. Cancel overview drags safely on Escape, reload, monitor removal, or session lock.
 - Preserve workspace animations, desktop blur, and monitor ownership when drawing previews. Fix scaling, rotation, and swipe handling.
