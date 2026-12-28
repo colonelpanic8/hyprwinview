@@ -372,7 +372,7 @@ bool HTManager::on_mouse_move() {
 
 bool HTManager::on_mouse_axis(double delta) {
     const PHTVIEW cursor_view = get_view_from_cursor();
-    if (cursor_view == nullptr)
+    if (!cursor_view || !cursor_view->active || cursor_view->closing)
         return false;
 
     return cursor_view->layout->on_mouse_axis(delta);

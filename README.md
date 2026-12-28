@@ -336,7 +336,7 @@ All options are prefixed with `plugin:hyprtasking:`.
 | Option | Type | Description | Default |
 | --- | --- | --- | --- |
 | `layout` | `string` | The layout to use, either `grid` or `linear` | `grid` |
-| `bg_color` | `int` | The color of the background of the overlay | `0x000000FF` |
+| `bg_color` | `int` | The background color in `0xAARRGGBB`. The grid and the default strip are opaque. An explicitly configured color can make the linear strip translucent. | `0x000000FF` |
 | `gap_size` | `float` | The width in logical pixels of the gaps between workspaces | `8.f` |
 | `border_size` | `float` | The width in logical pixels of the borders around workspaces | `4.f` |
 | `exit_on_hovered` | `int` | If true, hiding the workspace will exit to the hovered workspace instead of the active workspace. | `false` |
@@ -362,6 +362,7 @@ All options are prefixed with `plugin:hyprtasking:`.
 | `linear:top` | `int` | Whether or not to position the overview on top of the screen | `false` |
 | `linear:blur` | `int` | Whether or not to blur the dimmed area | `true` |
 | `linear:height` | `float` | The height of the linear overlay in logical pixels | `300.f` |
+| `linear:auto_fit` | `int` | Shrink the strip to fit the monitor width. Thumbnails stop shrinking at 48 logical pixels high, then the strip scrolls. | `false` |
 | `linear:scroll_speed` | `float` | Scroll speed modifier. Set negative to flip direction | `1.f` |
 
 <sup>FYI, "ARG" does not refer to any minecraft ARG. Why would you even ask that?

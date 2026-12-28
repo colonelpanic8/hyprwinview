@@ -2,6 +2,7 @@
 
 #include "../types.hpp"
 #include "layout_base.hpp"
+#include "linear_metrics.hpp"
 
 class HTLayoutLinear: public HTLayoutBase {
   private:
@@ -9,6 +10,8 @@ class HTLayoutLinear: public HTLayoutBase {
     PHLANIMVAR<float> view_offset;
     PHLANIMVAR<float> blur_strength;
     PHLANIMVAR<float> dim_opacity;
+    HTLinearMetrics metrics;
+    CBox strip_box(PHLMONITOR monitor, float progress) const;
 
   public:
     HTLayoutLinear(VIEWID view_id);

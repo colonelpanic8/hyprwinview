@@ -111,3 +111,5 @@ test('tile-window-visibility', executable('tile-window-visibility',
   'tests/tile_window_visibility_test.cpp', build_by_default: false))
 test('radius-scale', executable('radius-scale', 'tests/radius_scale_test.cpp',
   cpp_args: ['-UNDEBUG'], build_by_default: false))
+test('linear-metrics', executable('linear-metrics', 'tests/linear_metrics.cpp',
+  cpp_args: ['-UNDEBUG'], build_by_default: false))

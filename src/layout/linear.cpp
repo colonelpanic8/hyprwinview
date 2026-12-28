@@ -58,17 +58,13 @@ std::string HTLayoutLinear::layout_name() {
 }
 
 void HTLayoutLinear::close_open_lerp(float perc) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return;
-    const float HEIGHT = HTConfig::value<Config::FLOAT>("linear:height") * monitor->m_scale;
-
+    const float progress = std::clamp(perc, 0.f, 1.f);
     view_offset->resetAllCallbacks();
     blur_strength->resetAllCallbacks();
     dim_opacity->resetAllCallbacks();
-    view_offset->setValueAndWarp(std::lerp(0.0, HEIGHT, perc));
-    blur_strength->setValueAndWarp(std::lerp(0.0, 2.0, perc));
-    dim_opacity->setValueAndWarp(std::lerp(0.0, 0.4, perc));
+    view_offset->setValueAndWarp(progress);
+    blur_strength->setValueAndWarp(2.0f * progress);
+    dim_opacity->setValueAndWarp(0.4f * progress);
 }
 
 void HTLayoutLinear::on_show(CallbackFun on_complete) {
@@ -81,25 +77,23 @@ void HTLayoutLinear::on_show(CallbackFun on_complete) {
     if (monitor == nullptr)
         return;
 
-    const float HEIGHT = HTConfig::value<Config::FLOAT>("linear:height") * monitor->m_scale;
-    *view_offset = HEIGHT;
+    *view_offset = 1.f;
     *blur_strength = 2.0;
     *dim_opacity = 0.4;
 }
 
 void HTLayoutLinear::on_hide(CallbackFun on_complete) {
-    CScopeGuard x([this, &on_complete] {
-        if (on_complete != nullptr)
-            view_offset->setCallbackOnEnd(on_complete);
-    });
-
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
+    if (view_offset->value() <= 0.001f) {
+        close_open_lerp(0.f);
+        if (on_complete)
+            on_complete(view_offset);
         return;
-
+    }
     *view_offset = 0;
     *blur_strength = 0;
     *dim_opacity = 0;
+    if (on_complete)
+        view_offset->setCallbackOnEnd(on_complete);
 }
 
 void HTLayoutLinear::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun on_complete) {
@@ -112,139 +106,71 @@ void HTLayoutLinear::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun
     if (monitor == nullptr)
         return;
 
-    const float GAP_SIZE = HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale;
-
-    const PHLWORKSPACE new_ws = find_workspace(new_id);
-    if (new_ws == nullptr)
-        return;
-
     build_overview_layout(HT_VIEW_ANIMATING);
-
     const auto tile = overview_layout.find(new_id);
     if (tile == overview_layout.end())
         return;
-    const float cur_screen_min_x = tile->second.box.x - GAP_SIZE;
-    const float cur_screen_max_x = tile->second.box.x + tile->second.box.w + GAP_SIZE;
 
-    if (cur_screen_min_x < 0) {
-        *scroll_offset = scroll_offset->value() - cur_screen_min_x;
-    } else if (cur_screen_max_x > monitor->m_transformedSize.x) {
-        *scroll_offset = scroll_offset->value() - (cur_screen_max_x - monitor->m_transformedSize.x);
-    }
+    const double left = tile->second.box.x - metrics.gap;
+    const double right = tile->second.box.x + tile->second.box.w + metrics.gap;
+    if (left < -0.5)
+        *scroll_offset = metrics.scroll(scroll_offset->value() - left);
+    else if (right > monitor->m_transformedSize.x + 0.5)
+        *scroll_offset =
+            metrics.scroll(scroll_offset->value() - (right - monitor->m_transformedSize.x));
 }
 
 bool HTLayoutLinear::on_mouse_axis(double delta) {
     if (!should_manage_mouse())
         return false;
 
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return false;
-
-    const float GAP_SIZE = HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale;
-
-    const float total_ws_width =
-        (overview_layout.size() * (GAP_SIZE + calculate_ws_box(0, 0, HT_VIEW_ANIMATING).w))
-        + GAP_SIZE;
-
-    // Stay at 0 if not long enough
-    if (total_ws_width < monitor->m_transformedSize.x) {
-        *scroll_offset = 0.;
-        return true;
-    }
-
-    double new_offset = scroll_offset->goal()
-        + delta * HTConfig::value<Config::FLOAT>("linear:scroll_speed") * -10.f;
-
-    const float max_x = new_offset
-        + (overview_layout.size() * (GAP_SIZE + calculate_ws_box(0, 0, HT_VIEW_ANIMATING).w))
-        + GAP_SIZE;
-
-    // Snap to left
-    if (new_offset > 0.)
-        new_offset = 0.;
-
-    // Snap to right
-    if (max_x < monitor->m_transformedSize.x)
-        new_offset = new_offset + (monitor->m_transformedSize.x - max_x);
-
-    *scroll_offset = new_offset;
+    const auto speed = HTConfig::value<Config::FLOAT>("linear:scroll_speed");
+    *scroll_offset = metrics.scroll(scroll_offset->goal() - delta * speed * 10.);
     return true;
 }
 
-const float calculate_y(float size_y, float offset_value, float max_offset) {
+CBox HTLayoutLinear::strip_box(PHLMONITOR monitor, float progress) const {
     const bool top = HTConfig::value<Config::INTEGER>("linear:top");
-    if (top)
-        return offset_value - max_offset;
-    return size_y - offset_value;
+    const auto size = monitor->m_transformedSize;
+    return {0, metrics.y(size.y, progress, top), size.x, metrics.height};
 }
 
 bool HTLayoutLinear::should_manage_mouse() {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return 1;
+    const auto monitor = get_monitor();
+    if (!monitor || monitor->m_scale <= 0 || metrics.height <= 0)
+        return false;
 
-    const float HEIGHT = HTConfig::value<Config::FLOAT>("linear:height") * monitor->m_scale;
-
-    const Vector2D mouse_coords = g_pInputManager->getMouseCoordsInternal();
-    CBox scaled_view_box = {
-        Vector2D {0.f, calculate_y(monitor->m_transformedSize.y, view_offset->value(), HEIGHT)},
-        {(float)monitor->m_transformedSize.x, (float)HEIGHT}
-    };
-
-    return scaled_view_box.scale(1 / monitor->m_scale)
-        .translate(monitor->m_position)
-        .containsPoint(mouse_coords);
+    const auto mouse = g_pInputManager->getMouseCoordsInternal();
+    return strip_box(monitor, view_offset->value())
+        .containsPoint((mouse - monitor->m_position) * monitor->m_scale);
 }
 
 float HTLayoutLinear::drag_window_scale() {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return 1;
-
-    if (should_manage_mouse())
-        return calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x;
-
-    return 1;
+    const auto monitor = get_monitor();
+    if (!monitor || monitor->m_transformedSize.x <= 0 || !should_manage_mouse())
+        return 1.f;
+    return metrics.tile_width / monitor->m_transformedSize.x;
 }
 
 void HTLayoutLinear::init_position() {
-    build_overview_layout(HT_VIEW_CLOSED);
-
     scroll_offset->setValueAndWarp(0);
-    view_offset->setValueAndWarp(0);
+    close_open_lerp(0.f);
+    build_overview_layout(HT_VIEW_CLOSED);
 }
 
 CBox HTLayoutLinear::calculate_ws_box(int x, int y, HTViewStage stage) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
+    const auto monitor = get_monitor();
+    if (!monitor || metrics.tile_width <= 0)
         return {};
-
-    // Monitor may not have its final size yet during connect/reconnect
-    if (monitor->m_transformedSize.x < 1 || monitor->m_transformedSize.y < 1)
-        return {};
-
-    const float HEIGHT = HTConfig::value<Config::FLOAT>("linear:height") * monitor->m_scale;
-    const float GAP_SIZE = HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale;
-
-    if (HEIGHT < 0 || HEIGHT > monitor->m_transformedSize.y)
-        return {};
-
-    if (GAP_SIZE < 0 || GAP_SIZE > HEIGHT / 2.f)
-        return {};
-
-    float use_view_offset = view_offset->value();
+    float progress = view_offset->value();
     if (stage == HT_VIEW_CLOSED)
-        use_view_offset = 0;
+        progress = 0;
     else if (stage == HT_VIEW_OPENED)
-        use_view_offset = HEIGHT;
+        progress = 1;
 
-    const float ws_height = HEIGHT - 2 * GAP_SIZE;
-    const float ws_width = ws_height * monitor->m_transformedSize.x / monitor->m_transformedSize.y;
-
-    const float ws_x = scroll_offset->value() + (x * (GAP_SIZE + ws_width) + GAP_SIZE);
-    const float ws_y = calculate_y(monitor->m_transformedSize.y, use_view_offset, HEIGHT) + GAP_SIZE;
-    return CBox {ws_x, ws_y, ws_width, ws_height};
+    const auto ws_x = scroll_offset->value() + x * (metrics.gap + metrics.tile_width) + metrics.gap;
+    const auto ws_y = strip_box(monitor, progress).y + metrics.gap;
+    return {ws_x, ws_y, metrics.tile_width, metrics.height - 2 * metrics.gap};
 }
 
 void HTLayoutLinear::build_overview_layout(HTViewStage stage) {
@@ -282,6 +208,19 @@ void HTLayoutLinear::build_overview_layout(HTViewStage stage) {
         }
     }
 
+    metrics = HTLinearMetrics::calculate(
+        monitor->m_transformedSize.x,
+        monitor->m_transformedSize.y,
+        monitor->m_scale,
+        HTConfig::value<Config::FLOAT>("linear:height"),
+        HTConfig::value<Config::FLOAT>("gap_size"),
+        monitor_workspaces.size(),
+        HTConfig::value<Config::INTEGER>("linear:auto_fit")
+    );
+    const float clamped = metrics.scroll(scroll_offset->goal());
+    if (clamped != scroll_offset->goal())
+        *scroll_offset = clamped;
+
     for (const auto& [x, ws_id] : monitor_workspaces | std::views::enumerate) {
         CBox ws_box = calculate_ws_box(x, 0, stage);
         overview_layout[ws_id] = {x, 0, ws_box};
@@ -306,10 +245,7 @@ void HTLayoutLinear::render(CRenderContext& ctx) {
     auto* const INACTIVECOL = (Config::CGradientValueData*)(PINACTIVECOL.ptr());
 
     const float BORDERSIZE = HTConfig::value<Config::FLOAT>("border_size");
-    const float HEIGHT = HTConfig::value<Config::FLOAT>("linear:height") * monitor->m_scale;
-
     const auto time = Time::steadyNow();
-
 
     g_pHyprRenderer->damageMonitor(monitor);
 
@@ -334,17 +270,16 @@ void HTLayoutLinear::render(CRenderContext& ctx) {
     blur_data.blurA = blur_strength->value();
     IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(blur_data));
 
-    CBox view_box = {
-        {0.f, calculate_y(monitor->m_transformedSize.y, view_offset->value(), HEIGHT)},
-        {(float)monitor->m_transformedSize.x, (float)HEIGHT}
-    };
-
-    CRectPassElement::SRectData data;
-    data.color = CHyprColor {HTConfig::value<Config::INTEGER>("bg_color")}.stripA();
-    data.box = view_box;
-    IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(data));
-
     build_overview_layout(HT_VIEW_ANIMATING);
+    static auto background = CConfigValue<Config::INTEGER>("plugin:hyprtasking:bg_color");
+    CRectPassElement::SRectData data;
+    data.color = CHyprColor {*background};
+    if (!background.setByUser())
+        data.color = data.color.stripA();
+    data.box = strip_box(monitor, view_offset->value());
+    data.blur = blur_data.blur && data.color.a < 1.f;
+    data.blurA = blur_data.blurA;
+    IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(data));
 
     CBox global_mon_box = {monitor->m_position, monitor->m_transformedSize};
     for (const auto& [ws_id, ws_layout] : overview_layout) {

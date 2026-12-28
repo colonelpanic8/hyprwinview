@@ -737,6 +737,7 @@ static void init_config() {
 
     //linear specific
     addConfigValue(CIntValue, "linear:blur", "blur", 1);
+    addConfigValue(CIntValue, "linear:auto_fit", "fit linear thumbnails to monitor width", 0);
     addConfigValue(CFloatValue, "linear:height", "height", 300.f);
     addConfigValue(CFloatValue, "linear:scroll_speed", "scroll speed", 1.f);
     addConfigValue(CIntValue, "linear:top", "top", 0);
