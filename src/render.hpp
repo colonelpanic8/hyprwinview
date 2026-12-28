@@ -6,12 +6,10 @@
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprutils/math/Box.hpp>
 
-void render_window_at_box(
+void render_drag_preview(
     Render::CRenderContext& ctx,
-    PHLWINDOW window,
     PHLMONITOR monitor,
-    const Time::steady_tp& time,
-    CBox box
+    const Time::steady_tp& time
 );
 
 // Only valid while queuing an overview. Native passes outside it keep normal visibility.

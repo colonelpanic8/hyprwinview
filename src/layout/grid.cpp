@@ -9,9 +9,7 @@
 #include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
-#include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
-#include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/BorderPassElement.hpp>
@@ -28,7 +26,6 @@
 #include "../selection_outline.hpp"
 #include "../types.hpp"
 #include "geometry.hpp"
-#include "src/layout/target/Target.hpp"
 
 using Hyprutils::Utils::CScopeGuard;
 
@@ -484,24 +481,5 @@ void HTLayoutGrid::render(CRenderContext& ctx) {
 
     g_pHyprRenderer->damageMonitor(monitor);
 
-    // Dragged window rendered on top, following the cursor.
-    const PHTVIEW cursor_view = ht_manager->get_view_from_cursor();
-    if (cursor_view == nullptr)
-        return;
-    const SP<Layout::ITarget> target = g_layoutManager->dragController()->target();
-    if (target == nullptr)
-        return;
-    const PHLWINDOW dragged_window = target->window();
-    if (dragged_window == nullptr)
-        return;
-    const Vector2D mouse_coords = g_pInputManager->getMouseCoordsInternal();
-    const CBox window_box = dragged_window->getWindowMainSurfaceBox()
-                                .translate(-mouse_coords)
-                                .scale(ht_manager->drag_preview_scale(
-                                    dragged_window,
-                                    cursor_view->layout->drag_window_scale()
-                                ))
-                                .translate(mouse_coords);
-    if (!window_box.intersection(monitor->logicalBox()).empty())
-        render_window_at_box(ctx, dragged_window, monitor, time, window_box);
+    render_drag_preview(ctx, monitor, time);
 }

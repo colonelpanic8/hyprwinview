@@ -8,7 +8,6 @@
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/devices/IKeyboard.hpp>
 #include <hyprland/src/event/EventBus.hpp>
-#include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/macros.hpp>
 #include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
@@ -371,8 +370,7 @@ hook_blur_optimizations(void* thisptr, CRenderContext& ctx, PHLLS pLayer, PHLWIN
 
 static bool hook_should_render_window(void* thisptr, PHLWINDOW window, PHLMONITOR monitor) {
     if (monitor && window && overview_monitor == monitor.get()) {
-        if (const auto target = g_layoutManager->dragController()->target();
-            target && target->window() == window)
+        if (ht_manager && ht_manager->dragged_window() == window)
             return false;
         if (!window->m_workspace
             || !hyprtasking_tile_accepts_window(

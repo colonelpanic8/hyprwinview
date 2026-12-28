@@ -89,6 +89,17 @@ bool HTManager::on_mouse_move() {
     return !start_window_drag();
 }
 
+PHLWINDOW HTManager::dragged_window() const {
+    if (!press || press->action != Interaction::Dragging)
+        return nullptr;
+    const auto target = g_layoutManager->dragController()->target();
+    const auto window = press->window.lock();
+    return target && target->window() == window
+            && g_layoutManager->dragController()->mode() == MBIND_MOVE
+        ? window
+        : nullptr;
+}
+
 float HTManager::drag_preview_scale(PHLWINDOW window, float layout_scale) {
     if (!press || !window || window != press->window.lock())
         return layout_scale;

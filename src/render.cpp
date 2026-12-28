@@ -21,16 +21,20 @@
 
 using namespace Render;
 
-// The preview box is in global logical coordinates.
-void render_window_at_box(
-    CRenderContext& ctx,
-    PHLWINDOW window,
-    PHLMONITOR monitor,
-    const Time::steady_tp& time,
-    CBox box
-) {
-    if (!window || !window->mapped() || !monitor || box.empty()
-        || window->sizeAnimation()->value().x <= 0)
+void render_drag_preview(CRenderContext& ctx, PHLMONITOR monitor, const Time::steady_tp& time) {
+    const auto window = ht_manager->dragged_window();
+    if (!window || !window->mapped() || !monitor || window->sizeAnimation()->value().x <= 0)
+        return;
+    const auto view = ht_manager->get_view_from_cursor();
+    if (!view)
+        return;
+
+    const auto mouse = g_pInputManager->getMouseCoordsInternal();
+    const auto preview_scale =
+        ht_manager->drag_preview_scale(window, view->layout->drag_window_scale());
+    CBox box =
+        window->getWindowMainSurfaceBox().translate(-mouse).scale(preview_scale).translate(mouse);
+    if (box.intersection(monitor->logicalBox()).empty())
         return;
 
     // renderWindow sends a window with active transformers (wobble, motion blur) through a
