@@ -355,6 +355,8 @@ All options are prefixed with `plugin:hyprtasking:`.
 | `grid:loop` | `int` | When enabled, moving right at the far right of the grid will wrap around to the leftmost workspace, etc. | `false` |
 | `grid:layers` | `int` | The number of layers for grid layout, the third dimension | `1` |
 | `grid:loop_layers` | `int` | When enabled, moving back on the first layer will wrap around to the last layer. The reverse also works | `true` |
+| `grid:selection_outline` | `int` | Outline the selected workspace using its gaps, reserved areas, and rounding. Fullscreen tiles and tiles with small gaps use a thin inset line. | `false` |
+| `grid:selection_color` | `int` | Outline color in `0xAARRGGBB`. Use `0` to follow `general:col.active_border`. | `0` |
 | `grid:gaps_use_aspect_ratio` | `int` | When enabled, vertical gaps will be scaled to match the monitor's aspect ratio | `false` |
 | `grid:animation:enabled` | `int` | Whether to use the independent grid animation. `-1` inherits Hyprland's `workspaces` animation, `0` disables animation, and `1` enables it. | `-1` |
 | `grid:animation:speed` | `float` | Duration of the independent grid animation in 100 ms increments. Values below `0.1` are clamped to `0.1`. | `3.5f` |

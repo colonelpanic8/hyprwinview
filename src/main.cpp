@@ -730,6 +730,8 @@ static void init_config() {
     addConfigValue(CIntValue, "grid:layers", "layers", 1);
     addConfigValue(CIntValue, "grid:loop_layers", "loop layers", 1);
     addConfigValue(CIntValue, "grid:loop", "loop", 0);
+    addConfigValue(CIntValue, "grid:selection_outline", "outline the selected workspace", 0);
+    addConfigValue(CIntValue, "grid:selection_color", "outline color (0 follows active border)", 0);
     addConfigValue(CIntValue, "grid:gaps_use_aspect_ratio", "gaps use aspect ratio", 0);
     addConfigValue(CIntValue, "grid:animation:enabled", "custom grid animation enabled", -1);
     addConfigValue(CFloatValue, "grid:animation:speed", "custom grid animation speed", 3.5f);
