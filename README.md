@@ -1,46 +1,21 @@
 # hyprwinview
 
-`hyprwinview` is an experimental Hyprland plugin providing both window and
-workspace overviews from one loaded plugin.
+Window and workspace overviews for [Hyprland](https://hypr.land), in one plugin.
 
-The window overview shows open windows regardless of which workspace they are
-on. The embedded workspace overview is derived from
-[Hyprtasking](https://github.com/raybbian/hyprtasking) and renders live workspace
-previews with grid and linear layouts. Keeping both modes in one binary gives
-the rendering hooks, input capture, and overview lifecycle a single owner.
+- **Window overview:** every open window from every workspace in one grid of live
+  previews. Move with the keyboard or mouse, or type to filter, then go to a window
+  or bring it to you.
+- **Workspace overview:** your workspaces as a live grid or strip, with jump keys,
+  gestures and drag-and-drop. It is derived from
+  [Hyprtasking](https://github.com/raybbian/hyprtasking) and keeps its Lua functions
+  and settings.
 
-- Live previews of windows on active and inactive workspaces
-- A grid sized for the number of windows and the monitor's aspect ratio
-- Window navigation, filtering by title and class, and moving a selection to the current workspace
-- A workspace grid or linear strip with keyboard jumps, gestures, and drag-and-drop
+![Opening the window overview, filtering it, bringing a window over, then jumping between workspaces](media/demo.webp)
 
-## Demo
+## Install
 
-[![hyprwinview type-to-filter demo](media/reddit/hyprwinview-real-incremental-filter-spo-select.png)](media/reddit/hyprwinview-real-incremental-filter-spo-select.png)
-
-The demo opens the overview, narrows the window list by typing `spo`, and
-selects the Spotify window. `Ctrl+b` can also bring a matching window from
-another workspace into the current workspace.
-
-## Build
-
-```sh
-nix build
-```
-
-The plugin is built at:
-
-```sh
-result/lib/libhyprwinview.so
-```
-
-For development:
-
-```sh
-direnv allow
-```
-
-## Install With hyprpm
+The current version supports Hyprland 0.57.0, 0.57.1 and 0.57.2. On 0.56, `hyprpm`
+selects the older 0.2.2 release, whose settings differ from this page.
 
 ```sh
 hyprpm add https://github.com/colonelpanic8/hyprwinview
@@ -48,280 +23,284 @@ hyprpm enable hyprwinview
 hyprpm reload
 ```
 
-On Nix systems, hyprpm will use this repository's flake development shell by
-default. Use `hyprpm --no-nix add ...` only when the system environment already
-provides Hyprland headers and the build dependencies listed in
+`hyprpm` uses this repository's Nix flake when Nix is available. Pass `--no-nix` to
+build with your system's Hyprland headers and the libraries listed in
 `CMakeLists.txt`.
 
-Version 0.3.0 includes both overview modes and supports Hyprland v0.57.0,
-v0.57.1, and v0.57.2. The `hyprpm` compatibility pins for Hyprland v0.56.0,
-v0.56.1, and v0.56.2 select the 0.2.2 release. See [the changelog](CHANGELOG.md)
-for release fixes.
-
-Workspace grid rows, columns, and layers are each limited to 1–32, bounding
-allocation to 32,768 slots per monitor.
-
-## Hyprland Lua Config
-
-Load the plugin:
+To build it yourself, run `nix build` and load the result:
 
 ```lua
-hl.exec_once("hyprctl plugin load /path/to/libhyprwinview.so")
+hl.exec_once("hyprctl plugin load /path/to/result/lib/libhyprwinview.so")
 ```
 
-Do not also load `libhyprtasking.so`. The combined plugin retains the existing
-`hl.plugin.hyprtasking.*` Lua functions and `plugin.hyprtasking` configuration
-namespace for compatibility. Hyprland 0.57 removed plugin string dispatchers,
-so the `hyprtasking:*` and `hyprwinview:*` dispatchers only work on Hyprland
-0.56 and older.
+Do not load `libhyprtasking.so` as well; this plugin replaces it.
 
-## Workspace Overview
+## Quick start
 
-Load only `libhyprwinview.so`. Keep existing `hl.plugin.hyprtasking` bindings
-and settings. You can bind workspace navigation and window search independently.
-For example, use `Super+grave` for workspaces and `Super+Tab` for windows.
+```lua
+-- All windows
+hl.bind("SUPER + Tab", function() hl.plugin.hyprwinview.overview("toggle") end)
+-- All windows, starting in the filter
+hl.bind("SUPER + slash", function() hl.plugin.hyprwinview.overview("toggle filter") end)
+-- Pick a window from another workspace and bring it here
+hl.bind("SUPER + B", function()
+    hl.plugin.hyprwinview.overview("toggle other-workspaces default-action=bring")
+end)
+-- All workspaces
+hl.bind("SUPER + grave", function() hl.plugin.hyprtasking.toggle("cursor") end)
+```
+
+Opening one overview closes the other.
+
+## Window overview
+
+### What you can do with a window
+
+| Action | What happens |
+| --- | --- |
+| **Select** | Go to the window: switch to its workspace and focus it. |
+| **Bring** | The window comes to you: move it to your current workspace and focus it. |
+| **Bring-replace** | Swap the window with the one you had focused when the overview opened. |
+
+Selecting a minimized or hidden scratchpad window always brings it, because its
+workspace is not somewhere you want to end up.
+
+### Keys
+
+| Key | Action |
+| --- | --- |
+| `h` `j` `k` `l`, `w` `a` `s` `d`, arrows | Move the selection. Hold to repeat. |
+| `Return`, `Space`, `g`, `f`, or click | Default action (select, unless you opened with another) |
+| `b`, `Shift+Return`, `Shift+Space` | Bring |
+| `Shift+b` | Bring-replace |
+| `/` | Start or stop typing a filter |
+| `Escape`, `q` | Close |
+
+Repeat follows your `input.repeat_rate` and `input.repeat_delay`. While the overview is
+open your Hyprland binds keep working, but no other key press or scrolling reaches the
+applications behind it.
+
+### Filter
+
+With many windows open, press `/` and type part of a title or application name. Every
+word has to match, in any order. Press `/` again to keep the matches and return to the
+normal keys.
+
+| Key | Action |
+| --- | --- |
+| `Return` | Default action on the selected match |
+| `Ctrl+b` | Bring |
+| `Ctrl+Shift+b` | Bring-replace |
+| Arrows, `Ctrl+p` / `Ctrl+n`, `Ctrl` or `Super` + `w` `a` `s` `d` | Move the selection |
+| `Backspace`, `Delete` | Delete a character. Hold to repeat. |
+| `Ctrl+u` | Clear the filter |
+| `Escape`, `Ctrl+g` | Close |
+
+### Commands
+
+Pass these to `hl.plugin.hyprwinview.overview(...)`:
+
+| Command | Behavior |
+| --- | --- |
+| `toggle` | Open, or close if open |
+| `open` | Open, replacing an overview that is already open |
+| `close` | Close without selecting |
+| `select`, `bring`, `bring-replace` | Act on the window under the pointer or selection |
+| `toggle-filter` | Start or stop filtering, opening the overview if needed |
+
+`toggle` and `open` accept options after the command:
+
+| Option | Behavior |
+| --- | --- |
+| `other-workspaces` | Leave out windows on the current workspace |
+| `filter` | Start in the filter |
+| `default-action=select`, `bring` or `bring-replace` | Choose what `Return` and clicks do this time |
+
+The same call also takes a table:
+
+```lua
+hl.plugin.hyprwinview.overview({
+    action = "toggle",
+    include_current_workspace = false,
+    filter_mode = true,
+    default_action = "bring",
+})
+```
+
+## Workspace overview
 
 ```lua
 hl.bind("SUPER + grave", function() hl.plugin.hyprtasking.toggle("cursor") end)
 hl.bind("SUPER + Left", function() hl.plugin.hyprtasking.move("left") end)
 hl.bind("SUPER + Right", function() hl.plugin.hyprtasking.move("right") end)
-```
 
-By default, left-drag a window to move it and right-click a workspace to enter it.
-Use `Escape` to cancel a drag. Opening either overview closes the other immediately.
-A key or button held through a switch stays paired with its original press.
-
-The following example enables left-click selection, jump labels, a selection
-outline, and wheel navigation between two grid layers. Leave out the settings
-you want to keep at their defaults.
-
-```lua
 if hl.plugin and hl.plugin.hyprtasking then
     hl.config({
         plugin = {
             hyprtasking = {
                 click_drag_enabled = true,
                 jump = { enabled = true },
-                grid = { layers = 2, scroll_layers = true, selection_outline = true },
+                grid = { rows = 3, cols = 3, selection_outline = true },
             },
         },
     })
 end
 ```
 
-For a horizontal strip, set `layout = "linear"` and `linear = { auto_fit = true }`
-inside `hyprtasking`. To use only the window overview, omit workspace bindings and
-set `gestures = { enabled = false }`. See the
-[workspace commands and settings](src/workspace/README.md) for multi-monitor
-controls, gestures, and animation options.
+By default, left-drag moves a window and right-click enters a workspace. With
+`click_drag_enabled`, left-click enters a workspace as well. For a horizontal strip,
+set `layout = "linear"`.
 
-## Window Overview
+See the [workspace overview reference](src/workspace/README.md) for every command and
+setting, including layers, gestures and multiple monitors.
 
-```lua
-hl.bind("SUPER + Tab", function() hl.plugin.hyprwinview.overview("toggle") end)
-hl.bind("SUPER + SHIFT + Tab", function() hl.plugin.hyprwinview.overview("toggle other-workspaces") end)
-hl.bind("SUPER + Return", function() hl.plugin.hyprwinview.overview("select") end)
-hl.bind("SUPER + SHIFT + Return", function() hl.plugin.hyprwinview.overview("bring") end)
-hl.bind("SUPER + Escape", function() hl.plugin.hyprwinview.overview("close") end)
-```
+## Window overview settings
 
-Plugin options:
+Every setting is optional. This example shows the defaults:
 
 ```lua
-hl.config({
-    plugin = {
-        hyprwinview = {
-            gap_size = 24,
-            margin = 48,
-            background = "rgba(10101499)",
-            background_blur = 0,
-            border_col = "rgba(ffffff33)",
-            hover_border_col = "rgba(66ccffee)",
-            border_size = 3,
-            window_order = "natural",
-            keys_default_action = "return,enter,space,g,f",
-            keys_filter_toggle = "/",
-            keys_filter_close = "escape,ctrl+g",
-            keys_filter_bring = "ctrl+b",
-            keys_filter_bring_replace = "ctrl+shift+b",
-            keys_filter_left = "left,ctrl+a,super+a",
-            keys_filter_right = "right,ctrl+d,super+d",
-            keys_filter_up = "up,ctrl+p,ctrl+w,super+w",
-            keys_filter_down = "down,ctrl+n,ctrl+s,super+s",
-            show_app_icon = 1,
-            app_icon_size = 48,
-            app_icon_theme = "",
-            app_icon_theme_source = "auto",
-            app_icon_overrides = "",
-            app_icon_position = "bottom right",
-            app_icon_anchor_x = -1.0,
-            app_icon_anchor_y = -1.0,
-            app_icon_margin_x = 10,
-            app_icon_margin_y = 10,
-            app_icon_margin_relative_x = 0.0,
-            app_icon_margin_relative_y = 0.0,
-            app_icon_offset_x = 0,
-            app_icon_offset_y = 0,
-            app_icon_backplate_col = "rgba(00000066)",
-            app_icon_backplate_padding = 6,
-            show_window_text = 1,
-            window_text_font = "Sans",
-            window_text_size = 14,
-            window_text_color = "rgba(ffffffff)",
-            window_text_backplate_col = "rgba(00000099)",
-            window_text_padding = 6,
-            filter_animation_ms = 140,
-            animation = "workspace_zoom",
-            animation_in_ms = 180,
-            animation_out_ms = 140,
-            animation_scale = 0.94,
-            animation_stagger_ms = 16,
-            animation_stagger_max_ms = 120,
-            animation_workspace_zoom_stage_ratio = 0.45,
-            animation_workspace_zoom_gap = 18,
+if hl.plugin and hl.plugin.hyprwinview then
+    hl.config({
+        plugin = {
+            hyprwinview = {
+                gap_size = 24,
+                margin = 48,
+                background = "rgba(10101499)",
+                background_blur = 0,
+                border_size = 3,
+                border_col = "rgba(ffffff33)",
+                hover_border_col = "rgba(66ccffee)",
+                window_order = "natural",
+
+                animations = { style = "fade_scale", in_ms = 280, out_ms = 220, filter_ms = 140 },
+                window_text = { enabled = 1, font = "Sans", size = 14 },
+                app_icon = { enabled = 0, size = 48, position = "bottom right" },
+                audio_icon = { enabled = 0, size = 32, position = "top right" },
+            },
         },
-    },
-})
-
-hl.plugin.hyprwinview.configure({
-    keys = {
-        left = { "a", "h", "left" },
-        right = { "d", "l", "right" },
-        up = { "w", "k", "up" },
-        down = { "s", "j", "down" },
-        default_action = { "return", "enter", "space", "g", "f" },
-        bring = { "b", "shift+return", "shift+space" },
-        bring_replace = { "shift + b" },
-        close = { "escape", "q" },
-        filter_toggle = { "/" },
-        filter_close = { "escape", "ctrl+g" },
-        filter_bring = { "ctrl+b" },
-        filter_bring_replace = { "ctrl+shift+b" },
-        filter_left = { "left" },
-        filter_right = { "right" },
-        filter_up = { "up", "ctrl+p" },
-        filter_down = { "down", "ctrl+n" },
-    },
-})
+    })
+end
 ```
 
-Lua argument tables reject unknown fields, invalid types, and conflicting aliases.
-Key overrides reset on a successful configuration reload; a syntax error keeps
-the previous overrides. Unspecified key sets use their scalar `keys_*` settings.
+### Appearance
 
-Keyboard key sets are Lua arrays when configuring through
-`hl.plugin.hyprwinview.configure`. Modifiers can be written with `+`, for
-example `shift+return` or `shift + b`. Modifier matching is exact for Shift,
-Ctrl, Alt, and Super, so `b` and `shift + b` can trigger different actions. The
-scalar `keys_*` plugin options still work as a fallback for hyprlang-style
-configuration. `go` and `keys_go` are still accepted as legacy aliases for the
-default-action key set.
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `gap_size`, `margin` | `24`, `48` | Space between tiles, and around the grid |
+| `background` | `rgba(10101499)` | Tint over the desktop. Alpha `00` is clear and `ff` is opaque. |
+| `background_blur` | `0` | Set to `1` to blur the desktop behind the overview |
+| `border_size` | `3` | Tile border width |
+| `border_col`, `hover_border_col` | `rgba(ffffff33)`, `rgba(66ccffee)` | Border of a normal and of the selected tile |
+| `window_order` | `natural` | `application` keeps windows of the same application together |
 
-`keys_filter_toggle` enters and leaves filter input mode while the overview is
-open. In filter mode, printable keys update the filter query and only windows
-whose title, class, initial title, or initial class contain all query tokens
-remain in the grid. The filter navigation key sets default to the arrow keys,
-with `Ctrl+p` for up and `Ctrl+n` for down. `Backspace` and `Delete` delete one
-character and repeat while held, `Ctrl+u` clears the query, `Escape` or
-`Ctrl+g` closes the overview, `Ctrl+b` brings the current match,
-`Ctrl+Shift+b` bring-replaces it, and Return selects it. Leaving filter mode
-keeps the current narrowed set so normal navigation can continue over the
-matches.
+### `animations`
 
-`show_window_text` controls the per-window title/class labels. The text is drawn
-over each live window preview with a configurable font, size, color, backplate,
-and padding. `filter_animation_ms` controls the short transition used when
-filter matches narrow or expand the grid.
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `style` | `fade_scale` | `fade_scale`, `fade`, `staggered`, `workspace_zoom` or `none` |
+| `in_ms`, `out_ms` | `280`, `220` | Opening and closing time |
+| `filter_ms` | `140` | Time to rearrange tiles while filtering |
+| `speed` | `1.0` | Speed multiplier for opening and closing |
+| `scale` | `0.94` | Starting tile size for `fade_scale` and `staggered` |
+| `stagger_ms`, `stagger_max_ms` | `16`, `120` | Delay between tiles, and its limit, for `staggered` |
+| `workspace_zoom_stage_ratio` | `0.45` | Share of `workspace_zoom` spent zooming out |
+| `workspace_zoom_gap` | `18` | Gap between workspaces during `workspace_zoom` |
 
-`background` controls the full-screen overview tint. Use a low alpha like
-`rgba(10101466)` to leave the wallpaper visible, `rgba(10101400)` for no tint,
-or `rgba(101014ff)` for an opaque backdrop. Set `background_blur = 1` to blur
-the wallpaper behind the overview. The older `bg_col` option still works as a
-legacy alias when `background` is left at its default value.
+`workspace_zoom` zooms out from the current workspace to a map of all workspaces, then
+moves each window into the grid. It shows where windows come from, but gets busy when
+many are open.
 
-`window_order` accepts `natural` or `none` for the default Hyprland window order,
-or `application` to keep windows from the same application grouped together
-while preserving the first-seen group order and the within-application window
-order. Aliases like `compositor`, `app`, `group_by_app`, and `grouped_by_app`
-are also accepted.
+### `window_text`
 
-`app_icon_position` accepts `left`, `right`, `top`, `bottom`, and `center`,
-including combinations like `top left` or `bottom right`; single edges like
-`top` or `right` center the other axis. Set `app_icon_anchor_x` or
-`app_icon_anchor_y` to a value from `0.0` to `1.0` to override the token position
-on an axis (`0.0` is left/top, `0.5` is center, `1.0` is right/bottom). Margins
-are logical pixels plus optional relative tile fractions; offsets are final
-logical-pixel nudges.
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `enabled` | `1` | Show the title and application on each tile |
+| `font`, `size` | `Sans`, `14` | Label font |
+| `color`, `backplate_col` | `rgba(ffffffff)`, `rgba(00000099)` | Text and background color |
+| `padding` | `6` | Space around the text |
 
-When app icons are enabled, the plugin eagerly resolves and decodes icons for
-open windows on a background worker. It warms new applications and monitor
-scales as they appear, and refreshes theme settings periodically. Ready icons
-upload during normal rendering, at most one per render callback. If an icon is
-still loading when the overview opens, the window preview appears immediately
-and the icon fills in when ready.
+### `app_icon`
 
-App icons are resolved through freedesktop icon themes before falling back to a
-plain filesystem search. The worker indexes fallback directories once, sharing
-the index across applications and icon sizes. GTK/Qt theme settings are checked
-at most once per second; explicit plugin theme changes queue new lookups
-immediately. Cached lookup misses are cleared by `hyprctl reload`. Setting `show_app_icon = 0` stops queuing warmup work.
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `enabled` | `0` | Show application icons |
+| `size` | `48` | Icon size |
+| `position` | `bottom right` | `left`, `right`, `top`, `bottom`, `center`, or a pair such as `top left` |
+| `theme` | empty | Force an icon theme, such as `Papirus-Dark` |
+| `theme_source` | `auto` | Where to find the theme: `auto`, `gtk`, `qt`, `none` or `legacy` |
+| `overrides` | empty | Comma-separated `app_id=icon` pairs. An icon is a theme icon name or an absolute path. |
+| `backplate_col`, `backplate_padding` | `rgba(00000066)`, `6` | Background behind the icon |
+| `margin_x`, `margin_y` | `10`, `10` | Distance from the tile edge |
+| `margin_relative_x`, `margin_relative_y` | `0.0`, `0.0` | Extra margin as a fraction of the tile |
+| `anchor_x`, `anchor_y` | `-1.0`, `-1.0` | Exact position from `0.0` (left or top) to `1.0`, replacing `position` on that axis |
+| `offset_x`, `offset_y` | `0`, `0` | Final adjustment in pixels |
 
-`app_icon_theme_source` accepts `auto`, `gtk`, `qt`,
-`none`, or `legacy`; `auto` reads GTK settings and Qt/KDE settings, preferring
-Qt first on KDE/LXQt sessions. Set `app_icon_theme` to force a specific icon
-theme name, for example `Papirus-Dark`. Set `app_icon_overrides` to a
-comma-separated list of `app_id=icon` pairs, where `icon` can be a themed icon
-name or an absolute path.
+Icons load in the background, so a new one can appear shortly after its tile.
 
-`animation` accepts `fade_scale`, `staggered`, `workspace_zoom`, `fade`, or `none`.
-`animation_scale` is the starting tile scale for scale-based modes; it is
-clamped between `0.01` and `1.0`. `animation_stagger_ms` and
-`animation_stagger_max_ms` control the per-tile delay for `staggered`.
-`workspace_zoom` treats windows as living in a fixed workspace grid. Workspace
-1 is placed in the first cell, workspace 2 in the second cell, and so on; nine
-normal workspaces therefore produce a 3x3 plane. Other workspace counts use a
-near-square grid sized from the highest normal workspace id Hyprland currently
-knows about. The animation starts with the camera zoomed into the initially
-focused workspace's fixed cell, zooms out to reveal the workspace plane, then
-moves and resizes windows into the final overview grid.
-`animation_workspace_zoom_stage_ratio` controls how much of the duration is
-spent reaching the workspace-plane view before moving to the final grid, and
-`animation_workspace_zoom_gap` controls the spacing between workspace cells in
-that intermediate plane.
+### `keys`
 
-On Hyprland 0.54 and older hyprlang configs, the same options live under
-`plugin { hyprwinview { ... } }`.
+Each key set is a comma-separated list. Combine modifiers with `+`. Setting a key set
+replaces its defaults.
 
-## Audio Badges (Experimental)
+```lua
+keys = {
+    left = "h,left",
+    bring = "b,shift+return",
+    close = "escape,q",
+}
+```
 
-Audio badges are built when libsystemd and glaze are available. Without them,
-or with `-DHYPRWINVIEW_AUDIO=OFF`, the plugin builds without the feature and
-`hyprwinview.configure_audio` is not registered. `-DHYPRWINVIEW_AUDIO=ON` makes
-missing dependencies a build error.
+The names are `left`, `right`, `up`, `down`, `default_action`, `bring`, `bring_replace`,
+`close`, `filter_toggle`, `filter_close`, `filter_bring`, `filter_bring_replace`,
+`filter_left`, `filter_right`, `filter_up` and `filter_down`.
 
-Set `show_audio_icon = 1` to badge each window overview tile whose window is
-playing sound. `audio_icon_size` (default `32`) and `audio_icon_position`
-(`"top left"`, `"top right"`, `"bottom left"`, or `"bottom right"`; default
-`"top right"`) place the badge in a corner of the tile, using the
-`app_icon_margin_x`/`app_icon_margin_y` margins. `audio_icon_color` (default
-`rgba(4ade80ff)`) sets its accent.
+To use Lua arrays instead, call `configure`. It takes priority over `hl.config`:
 
-A filled disc means the sound was traced to that window. Every 1.2 seconds,
-the disc grows from its configured size, sends out a bright ring, and shrinks
-back. An outlined badge with one wave pulses more gently when the sound could
-only be traced to the application. Animation is on by default. Set
-`audio_icon_animate = 0` to keep both badges still at their configured size.
+```lua
+hl.plugin.hyprwinview.configure({ keys = { left = { "h", "left" }, close = { "escape", "q" } } })
+```
 
-The feature is off by default and runs nothing while off. Changing
-`show_audio_icon` at runtime starts or stops it immediately, so a keybind can
-toggle it:
+### Older setting names
+
+Settings used to be flat. The old names still work, and the nested name wins if you set
+both.
+
+| Old | New |
+| --- | --- |
+| `show_app_icon`, `app_icon_*` | `app_icon.enabled`, `app_icon.*` |
+| `show_audio_icon`, `audio_icon_*` | `audio_icon.enabled`, `audio_icon.*` |
+| `show_window_text`, `window_text_*` | `window_text.enabled`, `window_text.*` |
+| `animation`, `animation_*` | `animations.style`, `animations.*` |
+| `filter_animation_ms` | `animations.filter_ms` |
+| `keys_*` | `keys.*` |
+
+## Audio badges (experimental)
+
+Set `audio_icon.enabled = 1` to mark windows that are playing sound. A filled, pulsing
+disc means the sound was traced to that window. An outlined badge means it could only be
+traced to the application.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `enabled` | `0` | Show the badges. Nothing runs while this is off. |
+| `size` | `32` | Badge size |
+| `position` | `top right` | Corner of the tile. Uses the `app_icon` margins. |
+| `color` | `rgba(4ade80ff)` | Accent color |
+| `animate` | `1` | Set to `0` to keep the badges still |
+
+The setting applies immediately, so a bind can toggle it:
 
 ```lua
 hl.bind("SUPER + SHIFT + A", function()
-    local on = hl.get_config("plugin.hyprwinview.show_audio_icon") ~= 0
-    hl.config({ plugin = { hyprwinview = { show_audio_icon = on and 0 or 1 } } })
+    local on = hl.get_config("plugin.hyprwinview.audio_icon.enabled") ~= 0
+    hl.config({ plugin = { hyprwinview = { audio_icon = { enabled = on and 0 or 1 } } } })
 end)
 ```
+
+Badges are built when libsystemd and glaze are available. Configure CMake with
+`-DHYPRWINVIEW_AUDIO=OFF` to leave them out, or `ON` to require them.
+
+### How sound is matched to a window
 
 The plugin gathers evidence without loading the audio stack into the
 compositor:
@@ -375,58 +354,12 @@ Known gaps:
 - PWAs share the browser's PID, so their windows join the browser's.
 - Flatpak apps report PIDs from their own namespace, which do not match.
 
-## Dispatchers
+## Development
 
-On Hyprland 0.57, pass these commands, without the `hyprwinview:overview`
-prefix, to `hl.plugin.hyprwinview.overview`.
+`direnv allow` or `nix develop` provides the toolchain. `just check` runs everything CI
+does, and `just --list` shows the individual checks.
 
-```hyprlang
-hyprwinview:overview toggle
-hyprwinview:overview toggle other-workspaces
-hyprwinview:overview toggle filter
-hyprwinview:overview toggle default-action=bring
-hyprwinview:overview toggle-filter
-hyprwinview:overview toggle exclude-current-workspace
-hyprwinview:overview select
-hyprwinview:overview bring
-hyprwinview:overview bring-replace
-hyprwinview:overview close
-```
+## License
 
-`toggle` with no filter keeps the default behavior and includes windows from all
-workspaces. Add `other-workspaces`, `exclude-current-workspace`,
-`without-current-workspace`, or `no-current-workspace` to omit windows on the
-currently active workspace when opening the overview. `open`, `show`, and `on`
-are also accepted when you want to open or replace the overview instead of
-toggling it closed.
-
-Add `filter`, `search`, `start-filter`, or `start-in-filter-mode` when opening
-the overview to begin in filter input mode instead of normal navigation mode.
-Use `toggle-filter`, `filter-toggle`, `toggle-search`, or `search-toggle` to
-toggle filter input mode on the active overview, or to open directly into filter
-input mode if the overview is not already open.
-
-Add `default-action=select`, `default-action=bring`, or
-`default-action=bring-replace` when opening the overview to choose what the
-default-action key set and tile clicks do for that overview invocation. The
-default is `select`.
-
-The Lua function accepts the same string arguments, or a table:
-
-```lua
-hl.plugin.hyprwinview.overview({
-    action = "toggle",
-    include_current_workspace = false,
-    filter_mode = true,
-    default_action = "bring",
-})
-```
-
-`select` focuses the selected window. If the selected window is minimized on a
-`minimized` or `special:minimized` workspace, or hidden on `special:NSP` or a
-`scratch-hidden-*` scratchpad workspace, `select` always restores it to the current
-workspace like `bring` before focusing it. It never navigates to those storage
-workspaces. `bring-replace` swaps the selected
-window with the window that was focused when the overview opened, then focuses
-the selected window. If that original focused window no longer exists, it falls
-back to normal bring behavior.
+[BSD-3-Clause](LICENSE). The workspace overview includes code from Hyprtasking under
+[its own BSD-3-Clause notice](licenses/HYPRTASKING-BSD-3-CLAUSE.txt).
