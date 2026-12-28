@@ -6,9 +6,11 @@ project('hyprtasking', 'cpp',
 
 cpp_compiler = meson.get_compiler('cpp')
 if cpp_compiler.has_argument('-std=c++23')
-  add_global_arguments('-std=c++23', language: 'cpp')
+  cpp_standard = 'c++23'
+  add_global_arguments('-std=' + cpp_standard, language: 'cpp')
 elif cpp_compiler.has_argument('-std=c++2b')
-  add_global_arguments('-std=c++2b', language: 'cpp')
+  cpp_standard = 'c++2b'
+  add_global_arguments('-std=' + cpp_standard, language: 'cpp')
 else
   error('Could not configure current C++ compiler (' + cpp_compiler.get_id() + ' ' + cpp_compiler.version() + ') with required C++ standard (C++23)')
 endif
@@ -19,8 +21,17 @@ add_project_arguments(
   ],
   language: 'cpp')
 
-globber = run_command('find', '.', '-path', './build', '-prune', '-o', '-name', '*.cpp', '-print', check: true)
-src = globber.stdout().strip().split('\n')
+src = files(
+  'src/input.cpp',
+  'src/layout/grid.cpp',
+  'src/layout/layout_base.cpp',
+  'src/layout/linear.cpp',
+  'src/main.cpp',
+  'src/manager.cpp',
+  'src/overview.cpp',
+  'src/pass/pass_element.cpp',
+  'src/render.cpp',
+)
 
 incdir = []
 dependencies = [
@@ -78,3 +89,11 @@ shared_module(meson.project_name(), src,
   install: true,
   include_directories: incdir
 )
+
+# The handler fixture compiles and runs a local binary; it has no cross-build wrapper.
+python = find_program('python3', required: false)
+if python.found() and not meson.is_cross_build() and not get_option('local_include')
+  test('overview-handlers', python,
+    args: files('tests/handlers.py') + ['--standard=' + cpp_standard, '--'] + cpp_compiler.cmd_array()
+  )
+endif
