@@ -4,6 +4,7 @@
 #include <hyprland/src/devices/IKeyboard.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/managers/fullscreen/FullscreenTypes.hpp>
 #include <array>
 #include <unordered_set>
 
@@ -32,10 +33,9 @@ class HTManager {
     void refresh_all_grid_caches();
     void remove_view_for_monitor_id(MONITORID mid);
 
-    // Begins or ends a window drag like Hyprland's mouse binds.
-    void change_mouse_bind_mode(eMouseBindMode mode);
-    bool start_window_drag();
-    bool end_window_drag();
+    bool on_mouse_button(unsigned int button, bool pressed);
+    bool cancel_interaction();
+    void dismiss_all();
     bool exit_to_workspace();
     bool on_key(IKeyboard::SKeyEvent event);
     bool on_mouse_move();
@@ -62,6 +62,28 @@ class HTManager {
   private:
     bool grid_caches_dirty = true;
     std::array<int, 3> grid_dimensions {};
-    PHLWINDOWREF drag_window;
-    Vector2D drag_window_size;
+    enum class Interaction { Pending, Dragging, Completing, Consumed };
+
+    struct MousePress {
+        unsigned int button = 0;
+        Interaction action = Interaction::Consumed;
+        MONITORID monitor = MONITOR_INVALID;
+        WORKSPACEID workspace = WORKSPACE_INVALID;
+        Vector2D origin;
+        double threshold = 0;
+        bool unified = false;
+        PHLWINDOWREF window;
+        PHLWORKSPACE previous;
+        PHLWORKSPACE source;
+        CBox original_box;
+        Fullscreen::SFullscreenMode fullscreen;
+        bool layout_fullscreen = false;
+        bool floating = false;
+        double tiled_width = 0;
+    };
+
+    std::optional<MousePress> press;
+
+    bool start_window_drag();
+    bool end_window_drag();
 };

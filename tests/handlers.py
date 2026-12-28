@@ -51,6 +51,10 @@ with tempfile.TemporaryDirectory(prefix="hyprtasking-tests-") as directory:
         + "\n"
         + function("src/overview.cpp", "void HTView::hide(")
         + "\n"
+        + function("src/input.cpp", "bool HTManager::on_mouse_button(")
+        + "\n"
+        + function("src/input.cpp", "bool HTManager::on_mouse_move(")
+        + "\n"
         + function("src/input.cpp", "bool HTManager::exit_to_workspace(")
         + "\n"
         + function("src/input.cpp", "bool HTManager::on_key(")

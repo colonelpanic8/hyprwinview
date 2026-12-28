@@ -5,15 +5,18 @@
 #include <cstdlib>
 #include <functional>
 #include <hyprutils/animation/AnimatedVariable.hpp>
+#include <hyprutils/math/Vector2D.hpp>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "limits.hpp"
 
+using Hyprutils::Math::Vector2D;
 using WORKSPACEID = long;
 constexpr WORKSPACEID WORKSPACE_INVALID = -1;
 constexpr unsigned WL_KEYBOARD_KEY_STATE_RELEASED = 0;
@@ -32,9 +35,18 @@ using INTEGER = int;
 
 namespace HTConfig {
 bool close_all = true;
+bool unified = false;
 
 template<class T>
 T value(std::string_view key) {
+    if (key == "drag_button")
+        return BTN_LEFT;
+    if (key == "select_button")
+        return BTN_RIGHT;
+    if (key == "click_drag_enabled")
+        return unified;
+    if (key == "click_drag_threshold")
+        return 6;
     return key == "mouse_closes_all" ? close_all : 1;
 }
 } // namespace HTConfig
@@ -55,6 +67,11 @@ struct IKeyboard {
 struct InputManager {
     std::vector<std::shared_ptr<IKeyboard>> m_keyboards;
     unsigned modifiers = 0;
+    Vector2D mouse;
+
+    Vector2D getMouseCoordsInternal() const {
+        return mouse;
+    }
 
     unsigned getModsFromAllKBs() const {
         return modifiers;
@@ -63,6 +80,19 @@ struct InputManager {
 
 auto* g_pInputManager = &input_manager;
 
+struct LayoutManager {
+    bool dragging = false;
+
+    LayoutManager* dragController() {
+        return this;
+    }
+
+    bool target() const {
+        return dragging;
+    }
+} layout_manager;
+
+auto* g_layoutManager = &layout_manager;
 WORKSPACEID selected_workspace = WORKSPACE_INVALID;
 
 struct Workspace {
@@ -123,6 +153,10 @@ struct Layout {
         return true;
     }
 
+    WORKSPACEID get_ws_id_from_global(Vector2D point) const {
+        return point.x < 100 ? 1 : 2;
+    }
+
     int hides = 0;
 
     void on_hide(Hyprutils::Animation::CBaseAnimatedVariable::CallbackFun callback) {
@@ -142,6 +176,7 @@ struct Layout {
 };
 
 struct HTView {
+    int monitor_id = 0;
     HT::CTransition transition;
     bool active = false, closing = false, navigating = false;
     std::shared_ptr<Layout> layout = std::make_shared<Layout>();
@@ -170,6 +205,49 @@ struct HTManager {
         return views.front();
     }
 
+    enum class Interaction { Pending, Dragging, Completing, Consumed };
+
+    struct MousePress {
+        unsigned button = 0;
+        Interaction action = Interaction::Consumed;
+        int monitor = 0;
+        WORKSPACEID workspace = WORKSPACE_INVALID;
+        Vector2D origin;
+        double threshold = 0;
+        bool unified = false;
+        bool window = false;
+    };
+
+    std::optional<MousePress> press;
+
+    bool get_window_from_cursor(bool) {
+        return true;
+    }
+
+    bool start_window_drag() {
+        press->action = Interaction::Dragging;
+        layout_manager.dragging = true;
+        return true;
+    }
+
+    bool end_window_drag() {
+        layout_manager.dragging = false;
+        return true;
+    }
+
+    bool cancel_interaction() {
+        if (!press || press->action == Interaction::Completing
+            || press->action == Interaction::Consumed)
+            return false;
+        press->action = Interaction::Consumed;
+        layout_manager.dragging = false;
+        return true;
+    }
+
+    void hide_all_views() {}
+
+    bool on_mouse_button(unsigned button, bool pressed);
+    bool on_mouse_move();
     bool has_active_view();
     bool exit_to_workspace();
     bool on_key(IKeyboard::SKeyEvent event);

@@ -71,12 +71,13 @@ PHLWINDOW HTManager::get_window_from_cursor(bool return_focused) {
     const Vector2D ws_coords = cursor_view->layout->global_to_local_ws_unscaled(mouse_coords, ws_id)
         + cursor_monitor->m_position;
 
-    return Desktop::viewState()->hitTest().windowAtWorkspace(
+    const auto window = Desktop::viewState()->hitTest().windowAtWorkspace(
         ws_coords,
         hovered_workspace,
         Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS
-            | Desktop::View::ALLOW_FLOATING
+            | Desktop::View::USE_PROP_TILED | Desktop::View::ALLOW_FLOATING
     );
+    return window && window->m_workspace == hovered_workspace ? window : nullptr;
 }
 
 void HTManager::show_all_views() {
@@ -103,13 +104,19 @@ void HTManager::show_cursor_view() {
         view->show();
 }
 
-void HTManager::reset() {
+void HTManager::dismiss_all() {
+    cancel_interaction();
+    press.reset();
     swipe_state = HT_SWIPE_NONE;
     swipe_amt = 0.0;
     jump_pressed_keys.clear();
     for (const auto& view : views)
         if (view)
             view->dismiss();
+}
+
+void HTManager::reset() {
+    dismiss_all();
     views.clear();
     mark_grid_caches_dirty();
 }
@@ -171,6 +178,7 @@ void HTManager::refresh_all_grid_caches() {
 }
 
 void HTManager::remove_view_for_monitor_id(MONITORID mid) {
+    cancel_interaction();
     if (const auto view = get_view_from_id(mid))
         view->dismiss();
     std::erase_if(views, [mid](const PHTVIEW& v) {

@@ -115,6 +115,7 @@ void HTView::dismiss() {
 void HTView::hide(bool exit_on_mouse, std::optional<WORKSPACEID> target_workspace) {
     if (!active)
         return;
+    ht_manager->cancel_interaction();
     const PHLMONITOR monitor = get_monitor();
     if (!monitor || !monitor->m_activeWorkspace) {
         dismiss();

@@ -123,6 +123,9 @@ hyprctl plugin load "$(realpath libhyprtasking.so)"
       layouts that need it to type a label, such as French number keys.
 - Window management:
     - **Left click** to drag and drop windows around
+    - Set `click_drag_enabled = true` to use the left button for both actions.
+      Release over the same tile within six logical pixels to select it, or
+      move farther while holding a window to drag it. Escape cancels the drag.
 
 ## Configuration
 
@@ -346,6 +349,8 @@ All options are prefixed with `plugin:hyprtasking:`.
 | `exit_on_hovered` | `int` | If true, hiding the workspace will exit to the hovered workspace instead of the active workspace. | `false` |
 | `warp_on_move_window` | `int` | Works the same as `cursor:warp_on_change_workspace` (see [wiki](https://wiki.hypr.land/Configuring/Variables/#cursor)) but with the `hyprtasking:movewindow` dispatcher. <br> `cursor:warp_on_change_workspace` works only with the `hyprtasking:move` dispatcher | `1` |
 | `close_overview_on_reload` | `int` | Whether to close the overview if its layout type did not change after a Hyprland config reload | `true` |
+| `click_drag_enabled` | `int` | Use left click to select or drag. This overrides `drag_button`. | `false` |
+| `click_drag_threshold` | `int` | Maximum click travel in logical pixels when click-to-drag is enabled. | `6` |
 | `drag_button` | `int` | The mouse button to use to drag windows around | `0x110` |
 | `select_button` | `int` | The mouse button to use to select a workspace | `0x111` |
 | `gestures:enabled` | `int` | Whether or not to enable gestures | `true` |

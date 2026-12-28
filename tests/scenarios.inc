@@ -91,6 +91,55 @@ int main() {
     );
     check(!manager.exit_to_workspace(), "closing view must ignore repeated selection");
 
+    view->show();
+    layout_manager.dragging = true;
+    check(
+        !manager.on_mouse_button(BTN_LEFT, false) && layout_manager.dragging,
+        "unmatched release must not end a native drag"
+    );
+    layout_manager.dragging = false;
+    check(
+        manager.on_mouse_button(BTN_LEFT, true) && layout_manager.dragging,
+        "the default drag button must start immediately"
+    );
+    check(
+        !manager.on_mouse_button(BTN_RIGHT, false) && layout_manager.dragging,
+        "an unrelated button cannot release a drag"
+    );
+    check(
+        manager.on_mouse_button(BTN_LEFT, false) && !layout_manager.dragging && !view->closing,
+        "dropping must keep the overview open"
+    );
+
+    HTConfig::unified = true;
+    input_manager.mouse = {10, 20};
+    check(manager.on_mouse_button(BTN_LEFT, true), "unified press must be consumed");
+    input_manager.mouse = {16, 20};
+    check(manager.on_mouse_move() && !layout_manager.dragging, "threshold is inclusive for clicks");
+    check(manager.on_mouse_button(BTN_LEFT, false) && view->closing, "a short click selects");
+    view->show();
+    manager.on_mouse_button(BTN_LEFT, true);
+    input_manager.mouse = {21, 25};
+    check(!manager.on_mouse_move() && layout_manager.dragging, "diagonal travel must start a drag");
+    check(
+        manager.on_key({KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED}) && !layout_manager.dragging,
+        "Escape must cancel a drag"
+    );
+    check(manager.on_key({KEY_ESC, WL_KEYBOARD_KEY_STATE_RELEASED}), "pair the Escape release");
+    check(manager.on_mouse_button(BTN_LEFT, false) && !view->closing, "cancel must not select");
+
+    input_manager.mouse = {98, 20};
+    manager.on_mouse_button(BTN_LEFT, true);
+    input_manager.mouse = {101, 20};
+    check(
+        manager.on_mouse_button(BTN_LEFT, false) && !view->closing,
+        "do not click a different tile"
+    );
+    manager.on_mouse_button(BTN_LEFT, true);
+    view->hide(false);
+    view->show();
+    check(manager.on_mouse_button(BTN_LEFT, false) && !view->closing, "pair release across reopen");
+
     auto context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     check(context != nullptr, "XKB context must initialize");
     xkb_rule_names names {};
