@@ -7,9 +7,9 @@ commit_pins = [
     ["5c9377c15f85c50648f35ca5a213754f95b93ca0", "3186aab86dd0a03a132eb15b28d69922eafcdd40"],
     ["efb50993780079460b0cbed1363e2166a2de1d9f", "3186aab86dd0a03a132eb15b28d69922eafcdd40"],
     # Hyprland v0.57.0, v0.57.1, and v0.57.2 with the integrated window and workspace overviews
-    ["0aa6745f705f2c4b0a5004eb019ef76e5bbdb426", "a46c62527985cce0faf437fa91cdd3010bd43e71"],
-    ["acc1aa0bfd4bd575dcb0f76c35ccf12b660a1ab9", "a46c62527985cce0faf437fa91cdd3010bd43e71"],
-    ["11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947", "a46c62527985cce0faf437fa91cdd3010bd43e71"],
+    ["0aa6745f705f2c4b0a5004eb019ef76e5bbdb426", "c895ce71618570144b98a14ddc03ec511dc97648"],
+    ["acc1aa0bfd4bd575dcb0f76c35ccf12b660a1ab9", "c895ce71618570144b98a14ddc03ec511dc97648"],
+    ["11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947", "c895ce71618570144b98a14ddc03ec511dc97648"],
 ]
 
 [hyprwinview]
