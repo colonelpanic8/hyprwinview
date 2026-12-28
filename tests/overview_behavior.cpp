@@ -37,17 +37,78 @@ static void testFilterDeletion() {
     expect(!Winview::eraseLastCodepoint(query), "backspace changed an empty query");
 }
 
+static size_t nextCodepointBoundary(const std::string& text, size_t offset) {
+    if (offset >= text.size())
+        return text.size();
+    ++offset;
+    while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xC0) == 0x80)
+        ++offset;
+    return offset;
+}
+
+static void expectOptimalElision(cairo_t* cr, const std::string& title, double width) {
+    const auto text = Winview::elideTextToWidth(cr, title, width);
+    expect(cairo_status(cr) == CAIRO_STATUS_SUCCESS, "elision produced invalid UTF-8");
+    expect(Winview::cairoTextWidth(cr, text) <= width || text.empty(),
+           "elided title exceeds its width");
+
+    if (title.empty() || Winview::cairoTextWidth(cr, title) <= width) {
+        expect(text == title, "fitting title was modified by elision");
+        return;
+    }
+
+    if (Winview::cairoTextWidth(cr, "...") > width) {
+        expect(text.empty(), "tiny width did not produce empty string");
+        return;
+    }
+
+    expect(text.size() >= 3 && text.ends_with("..."), "elided title missing ellipsis");
+    const std::string prefix = text.substr(0, text.size() - 3);
+    expect(title.starts_with(prefix), "elided prefix does not match title start");
+    if (prefix.size() < title.size()) {
+        const size_t nextEnd = nextCodepointBoundary(title, prefix.size());
+        expect(Winview::cairoTextWidth(cr, title.substr(0, nextEnd) + "...") > width,
+               "elision did not choose the longest fitting prefix");
+    }
+}
+
 static void testTitleElision() {
     auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
     auto* cr      = cairo_create(surface);
     cairo_set_font_size(cr, 16);
-    for (const std::string title : {"日本語の長いウィンドウタイトル", "Résumé 😀 terminal title"}) {
-        for (int width = 1; width < 180; ++width) {
-            const auto text = Winview::elideTextToWidth(cr, title, width);
-            expect(Winview::cairoTextWidth(cr, text) <= width, "elided title exceeds its width");
-            expect(cairo_status(cr) == CAIRO_STATUS_SUCCESS, "elision produced invalid UTF-8");
+
+    expectOptimalElision(cr, "", 0.0);
+    expectOptimalElision(cr, "", 100.0);
+
+    const double ellipsisWidth = Winview::cairoTextWidth(cr, "...");
+    for (const std::string title : {
+             "ASCII window title with spaces and 1234567890",
+             "日本語の長いウィンドウタイトル",
+             "Résumé 😀 terminal title",
+             "aé中😀",
+         }) {
+        const double fullWidth = Winview::cairoTextWidth(cr, title);
+        // Tiny widths, exact ellipsis width, exact full width, and just-under full width.
+        for (const double width : {-10.0, 0.0, 0.5, ellipsisWidth - 0.1, ellipsisWidth,
+                                   fullWidth - 0.01, fullWidth, fullWidth + 10.0}) {
+            expectOptimalElision(cr, title, width);
         }
+        for (int width = 1; width < 180; ++width)
+            expectOptimalElision(cr, title, width);
     }
+
+    // Long ASCII and multi-byte UTF-8 strings (exercise binary search path).
+    std::string longAscii;
+    std::string longUtf8;
+    for (int i = 0; i < 400; ++i) {
+        longAscii += "window-title-segment-";
+        longUtf8 += "日本語😀é";
+    }
+    for (const double width : {0.0, ellipsisWidth, 40.0, 120.0, 500.0, 2000.0, 50000.0}) {
+        expectOptimalElision(cr, longAscii, width);
+        expectOptimalElision(cr, longUtf8, width);
+    }
+
     cairo_destroy(cr);
     cairo_surface_destroy(surface);
 }

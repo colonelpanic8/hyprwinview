@@ -2,6 +2,7 @@
 #define HYPRWINVIEW_OVERVIEW_TEXT_HPP
 
 #include <string>
+#include <vector>
 #include <cairo/cairo.h>
 
 namespace Winview {
@@ -27,10 +28,34 @@ namespace Winview {
         constexpr const char* ELLIPSIS = "...";
         if (cairoTextWidth(cr, ELLIPSIS) > maxWidth)
             return "";
-        std::string result = text;
-        while (!result.empty() && cairoTextWidth(cr, result + ELLIPSIS) > maxWidth)
-            eraseLastCodepoint(result);
-        return result + ELLIPSIS;
+
+        std::vector<size_t> boundaries;
+        boundaries.reserve(text.size() + 1);
+        boundaries.push_back(0);
+        for (size_t i = 1; i < text.size(); ++i) {
+            if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80)
+                boundaries.push_back(i);
+        }
+        boundaries.push_back(text.size());
+
+        std::string candidate;
+        candidate.reserve(text.size() + 3);
+
+        size_t low  = 0;
+        size_t high = boundaries.size() - 1;
+        while (low < high) {
+            const size_t mid = low + (high - low + 1) / 2;
+            candidate.assign(text, 0, boundaries[mid]);
+            candidate.append(ELLIPSIS);
+            if (cairoTextWidth(cr, candidate) <= maxWidth)
+                low = mid;
+            else
+                high = mid - 1;
+        }
+
+        candidate.assign(text, 0, boundaries[low]);
+        candidate.append(ELLIPSIS);
+        return candidate;
     }
 }
 
