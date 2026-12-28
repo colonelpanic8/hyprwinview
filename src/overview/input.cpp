@@ -26,7 +26,7 @@ static_assert(Winview::MOD_SHIFT == static_cast<uint32_t>(Input::HL_MODIFIER_SHI
               Winview::MOD_ALT == static_cast<uint32_t>(Input::HL_MODIFIER_ALT) &&
               Winview::MOD_SUPER == static_cast<uint32_t>(Input::HL_MODIFIER_META));
 
-using KeySetting = const CConfigValue<Config::STRING>& (*)();
+using KeySetting = const WinviewConfig::CSetting<Config::STRING>& (*)();
 
 // Indexed by Winview::EKeySet.
 static constexpr Winview::KeySetArray<KeySetting> KEY_SET_SETTINGS = {

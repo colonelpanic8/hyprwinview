@@ -32,7 +32,7 @@ static EOverviewAnimation parseAnimation(const std::string& name) {
 
 EOverviewAnimation overviewAnimation() {
     static std::string        previousName;
-    static EOverviewAnimation animation = EOverviewAnimation::WORKSPACE_ZOOM;
+    static EOverviewAnimation animation = EOverviewAnimation::FADE_SCALE;
     const auto                name      = configStringOr(PANIMATION(), PANIMATIONDefault);
     if (name != previousName) {
         previousName = name;

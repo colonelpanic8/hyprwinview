@@ -3,11 +3,11 @@
 
 #include "strings.hpp"
 #include <string>
-#include <hyprland/src/config/ConfigValue.hpp>
+#include <hyprland/src/config/RedirectableConfigValue.hpp>
 
 namespace Winview {
-    inline std::string configStringOr(const CConfigValue<Config::STRING>& value,
-                                      const std::string&                  fallback) {
+    inline std::string configStringOr(const CRedirectableConfigValue<Config::STRING>& value,
+                                      const std::string&                              fallback) {
         try {
             return *value;
         } catch (...) { return fallback; }
