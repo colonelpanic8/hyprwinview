@@ -106,3 +106,6 @@ if not get_option('local_include')
   test('overview-geometry', executable('overview-geometry', 'tests/geometry.cc',
     dependencies: hyprutils_dep, build_by_default: false))
 endif
+
+test('tile-window-visibility', executable('tile-window-visibility',
+  'tests/tile_window_visibility_test.cpp', build_by_default: false))

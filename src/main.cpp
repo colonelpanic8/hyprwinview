@@ -24,6 +24,7 @@
 #include <hyprlang.hpp>
 #include <hyprutils/math/Box.hpp>
 #include <hyprutils/math/Vector2D.hpp>
+#include <hyprutils/utils/ScopeGuard.hpp>
 #include <lua.hpp>
 
 #include "config.hpp"
@@ -32,6 +33,9 @@
 #include "layer.hpp"
 #include "layout/grid.hpp"
 #include "overview.hpp"
+#include "pass/pass_element.hpp"
+#include "render.hpp"
+#include "tile_window_visibility.hpp"
 #include "types.hpp"
 
 using namespace Config::Actions;
@@ -192,6 +196,8 @@ static void hook_render_workspace(
     if (view && (view->active || view->navigating) && !monitor->isMirror()
         && monitor->m_activeWorkspace && !g_pSessionLockManager->isSessionLocked()) {
         ht_manager->refresh_grid_caches_if_dirty();
+        const auto previous = std::exchange(overview_monitor, monitor.get());
+        Hyprutils::Utils::CScopeGuard restore([previous] { overview_monitor = previous; });
         view->layout->render(ctx);
         return;
     }
@@ -207,24 +213,9 @@ typedef void (*render_texture_t)(
     Render::GL::CHyprOpenGLImpl::STextureRenderData data
 );
 
-// True while a tile / dragged-window is being rendered through an active renderModif.
-static bool render_modif_scaled(CRenderContext& ctx) {
-    auto& render_modif = ctx.m_data.renderModif;
-    return render_modif.enabled && !render_modif.modifs.empty();
-}
-
-// True only while hyprtasking is itself driving a scaled render (overview open, or a
-// view animating open/closed on this monitor). Native renderModif paths -- workspace
-// slides, special workspace, etc. -- are left on Hyprland's normal rendering so the
-// fixes below never perturb them.
 static bool ht_scaled_render(CRenderContext& ctx) {
-    if (ht_manager == nullptr || !render_modif_scaled(ctx))
-        return false;
-    const auto monitor = ctx.m_data.pMonitor.lock();
-    if (monitor == nullptr)
-        return false;
-    const PHTVIEW view = ht_manager->get_view_from_monitor(monitor);
-    return view && (view->active || view->navigating) && !g_pSessionLockManager->isSessionLocked();
+    const auto& modif = ctx.m_data.renderModif;
+    return HTPassElement::scaled_context == &ctx && modif.enabled && !modif.modifs.empty();
 }
 
 // Hyprland applies the active renderModif to a texture's quad, but NOT to any of the
@@ -258,7 +249,7 @@ static void hook_render_texture(
     data.damage = &full_damage;
     data.clipRegion = {};
     const CBox saved_clip_box = render_data.clipBox;
-    render_data.clipBox = CBox {};
+    render_data.clipBox = HTPassElement::scaled_clip;
 
     if (data.blur) {
         // The blur backdrop derives both its quad position and its sample UVs from
@@ -372,9 +363,19 @@ hook_blur_optimizations(void* thisptr, CRenderContext& ctx, PHLLS pLayer, PHLWIN
 }
 
 static bool hook_should_render_window(void* thisptr, PHLWINDOW window, PHLMONITOR monitor) {
-    const auto view = ht_manager ? ht_manager->get_view_from_monitor(monitor) : nullptr;
-    if (view && (view->active || view->navigating) && !g_pSessionLockManager->isSessionLocked())
-        return view->layout->should_render_window(window);
+    if (monitor && window && overview_monitor == monitor.get()) {
+        if (const auto target = g_layoutManager->dragController()->target();
+            target && target->window() == window)
+            return false;
+        if (!window->m_workspace
+            || !hyprtasking_tile_accepts_window(
+                rendering_workspace_tile,
+                static_cast<bool>(window->m_state & Desktop::View::WINDOW_STATE_PINNED),
+                window->onSpecialWorkspace(),
+                window->m_workspace == monitor->m_activeWorkspace
+            ))
+            return false;
+    }
     return ((should_render_window_t)
                 should_render_window_hook->m_original)(thisptr, window, monitor);
 }

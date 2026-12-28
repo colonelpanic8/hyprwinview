@@ -1,10 +1,10 @@
 #include "pass_element.hpp"
 
-HTPassElement::HTPassElement() {
-    ;
-}
+HTPassElement::HTPassElement(bool scaled, CBox clip) : scaled(scaled), clip(clip) {}
 
 std::vector<UP<IPassElement>> HTPassElement::draw(Render::CRenderContext& ctx) {
+    scaled_context = scaled ? &ctx : nullptr;
+    scaled_clip = clip;
     return {};
 }
 
@@ -13,8 +13,7 @@ bool HTPassElement::needsLiveBlur(Render::CRenderContext& ctx) {
 }
 
 bool HTPassElement::needsPrecomputeBlur(Render::CRenderContext& ctx) {
-    // hyprexpo uses false
-    return true;
+    return false;
 }
 
 bool HTPassElement::disableSimplification(Render::CRenderContext& ctx) {

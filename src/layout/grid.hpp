@@ -37,7 +37,6 @@ class HTLayoutGrid: public HTLayoutBase {
 
     virtual WORKSPACEID get_ws_id_in_direction(int x, int y, std::string& direction);
 
-    virtual bool should_render_window(PHLWINDOW window);
     virtual float drag_window_scale();
     virtual void init_position();
     virtual void build_overview_layout(HTViewStage stage);

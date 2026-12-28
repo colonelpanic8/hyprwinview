@@ -15,6 +15,8 @@
 #include <hyprland/src/render/pass/TexPassElement.hpp>
 #undef private
 
+#include <hyprland/src/animation/AnimationManager.hpp>
+#include <hyprland/src/config/shared/animation/AnimationTree.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 
 #include "../config.hpp"
@@ -25,7 +27,9 @@
 #include "geometry.hpp"
 
 HTLayoutBase::HTLayoutBase(VIEWID new_view_id) : view_id(new_view_id) {
-    ;
+    const auto config = Config::animationTree()->getAnimationPropertyConfig("workspaces");
+    Animation::mgr()->createAnimation(Vector2D {}, preview_offset, config, AVARDAMAGE_NONE);
+    Animation::mgr()->createAnimation(1.f, preview_alpha, config, AVARDAMAGE_NONE);
 }
 
 void HTLayoutBase::on_move_swipe(Vector2D delta) {
@@ -57,18 +61,6 @@ bool HTLayoutBase::on_mouse_axis(double delta) {
 
 bool HTLayoutBase::should_manage_mouse() {
     return true;
-}
-
-bool HTLayoutBase::should_render_window(PHLWINDOW window) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr || window == nullptr)
-        return false;
-
-    return ((should_render_window_t)(should_render_window_hook->m_original))(
-        g_pHyprRenderer.get(),
-        window,
-        monitor
-    );
 }
 
 float HTLayoutBase::drag_window_scale() {
@@ -114,6 +106,7 @@ void HTLayoutBase::render(CRenderContext& ctx) {
     CClearPassElement::SClearData data;
     data.color = CHyprColor {0};
     IHyprRenderer::addPassElement(ctx, makeUnique<CClearPassElement>(data));
+    first_preview_element = IHyprRenderer::currentPass(ctx).m_passElements.size();
 }
 
 std::vector<WORKSPACEID> HTLayoutBase::jump_targets() const {
@@ -215,18 +208,20 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
     }
 }
 
-const std::string CLEAR_PASS_ELEMENT_NAME = "CClearPassElement";
-
 void HTLayoutBase::post_render(CRenderContext& ctx) {
-    bool first = true;
-    std::erase_if(IHyprRenderer::currentPass(ctx).m_passElements, [&first](const auto& e) {
-        bool res = e.element->passName() == CLEAR_PASS_ELEMENT_NAME && !first;
-        first = false;
-        return res;
-    });
+    // Tile backgrounds may clear the framebuffer. Leave earlier passes alone.
+    auto& elements = IHyprRenderer::currentPass(ctx).m_passElements;
+    const auto first = elements.begin() + std::min(first_preview_element, elements.size());
+    elements.erase(
+        std::remove_if(
+            first,
+            elements.end(),
+            [](const auto& entry) { return entry.element->type() == EK_CLEAR; }
+        ),
+        elements.end()
+    );
     render_jump_labels(ctx);
     IHyprRenderer::addPassElement(ctx, makeUnique<HTPassElement>());
-    // g_pHyprOpenGL->setDamage(CRegion {CBox {0, 0, INT32_MAX, INT32_MAX}});
 
     // Hand the blur-FB state back exactly as render() found it, so a refresh that
     // fell due while the overview was open still happens once it closes.
@@ -265,32 +260,6 @@ WORKSPACEID HTLayoutBase::get_ws_id_from_xy(int x, int y) {
             return id;
 
     return WORKSPACE_INVALID;
-}
-
-CBox HTLayoutBase::get_global_window_box(PHLWINDOW window, WORKSPACEID workspace_id) {
-    if (window == nullptr)
-        return {};
-
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return {};
-
-    const PHLWORKSPACE workspace = find_workspace(workspace_id);
-    if (workspace == nullptr || workspace->m_monitor != monitor)
-        return {};
-
-    const CBox ws_window_box = window->getWindowMainSurfaceBox();
-
-    const Vector2D top_left = local_ws_unscaled_to_global(
-        ws_window_box.pos() - monitor->m_position,
-        get_ws_id(workspace)
-    );
-    const Vector2D bottom_right = local_ws_unscaled_to_global(
-        ws_window_box.pos() + ws_window_box.size() - monitor->m_position,
-        get_ws_id(workspace)
-    );
-
-    return {top_left, bottom_right - top_left};
 }
 
 CBox HTLayoutBase::get_global_ws_box(WORKSPACEID workspace_id) {

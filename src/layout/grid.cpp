@@ -10,7 +10,6 @@
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/animation/AnimationManager.hpp>
-#include <hyprland/src/animation/WorkspaceAnimationController.hpp>
 #include <hyprland/src/config/shared/animation/AnimationTree.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
@@ -299,30 +298,6 @@ void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun o
     *offset = -it->second.box.pos();
 }
 
-bool HTLayoutGrid::should_render_window(PHLWINDOW window) {
-    bool ori_result = HTLayoutBase::should_render_window(window);
-
-    const PHLMONITOR monitor = get_monitor();
-    if (window == nullptr || monitor == nullptr)
-        return ori_result;
-
-    const SP<Layout::ITarget> target = g_layoutManager->dragController()->target();
-    if (target != nullptr && window == target->window())
-        return false;
-
-    PHLWORKSPACE workspace = window->m_workspace;
-    if (workspace == nullptr)
-        return false;
-
-    CBox window_box = get_global_window_box(window, get_ws_id(window->m_workspace));
-    if (window_box.empty())
-        return false;
-    if (window_box.intersection(monitor->logicalBox()).empty())
-        return false;
-
-    return ori_result;
-}
-
 float HTLayoutGrid::drag_window_scale() {
     return scale->value();
 }
@@ -461,16 +436,9 @@ void HTLayoutGrid::render(CRenderContext& ctx) {
 
     build_overview_layout(HT_VIEW_ANIMATING);
 
-    // Hyprland only fully renders the active workspace, so render_workspace_at_box
-    // swaps each tile's workspace in as it renders; capture the real active one to
-    // restore at the end and to pick out the active-border color.
-    const PHLWORKSPACE start_workspace = monitor->m_activeWorkspace;
-    if (start_workspace == nullptr)
+    const auto start_workspace = monitor->m_activeWorkspace;
+    if (!start_workspace)
         return;
-    Animation::Workspace::startAnimation(
-        start_workspace, Animation::Workspace::ANIMATION_TYPE_OUT, false, true
-    );
-    start_workspace->setVisible(false);
 
     CBox global_mon_box = {monitor->m_position, monitor->m_transformedSize};
     const auto tile_visible = [&](const CBox& box) {
@@ -505,12 +473,6 @@ void HTLayoutGrid::render(CRenderContext& ctx) {
     if (const auto it = overview_layout.find(get_ws_id(start_workspace));
         it != overview_layout.end() && tile_visible(it->second.box))
         render_workspace_at_box(ctx, monitor, start_workspace, time, it->second.box);
-
-    monitor->m_activeWorkspace = start_workspace;
-    Animation::Workspace::startAnimation(
-        start_workspace, Animation::Workspace::ANIMATION_TYPE_IN, false, true
-    );
-    start_workspace->setVisible(true);
 
     g_pHyprRenderer->damageMonitor(monitor);
 

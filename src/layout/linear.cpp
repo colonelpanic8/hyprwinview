@@ -6,7 +6,6 @@
 #include <hyprland/src/helpers/MiscFunctions.hpp>
 #include <hyprland/src/animation/AnimationManager.hpp>
 #include <hyprland/src/config/shared/animation/AnimationTree.hpp>
-#include <hyprland/src/animation/WorkspaceAnimationController.hpp>
 #include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
@@ -198,33 +197,6 @@ bool HTLayoutLinear::should_manage_mouse() {
         .containsPoint(mouse_coords);
 }
 
-bool HTLayoutLinear::should_render_window(PHLWINDOW window) {
-    bool ori_result = HTLayoutBase::should_render_window(window);
-
-    const PHLMONITOR monitor = get_monitor();
-    if (window == nullptr || monitor == nullptr)
-        return ori_result;
-
-    const SP<Layout::ITarget> target = g_layoutManager->dragController()->target();
-    if (target != nullptr && window == target->window())
-        return false;
-
-    if (rendering_standard_ws)
-        return ori_result;
-
-    PHLWORKSPACE workspace = window->m_workspace;
-    if (workspace == nullptr)
-        return false;
-
-    CBox window_box = get_global_window_box(window, get_ws_id(window->m_workspace));
-    if (window_box.empty())
-        return false;
-    if (window_box.intersection(monitor->logicalBox()).empty())
-        return false;
-
-    return ori_result;
-}
-
 float HTLayoutLinear::drag_window_scale() {
     const PHLMONITOR monitor = get_monitor();
     if (monitor == nullptr)
@@ -340,31 +312,9 @@ void HTLayoutLinear::render(CRenderContext& ctx) {
 
 
     g_pHyprRenderer->damageMonitor(monitor);
-    ctx.m_data.pMonitor->m_blurFBShouldRender = true;
 
-    // Do a dance with active workspaces: Hyprland will only properly render the
-    // current active one so make the workspace active before rendering it, etc
-    const PHLWORKSPACE start_workspace = monitor->m_activeWorkspace;
-    Animation::Workspace::startAnimation(
-        start_workspace,
-        Animation::Workspace::ANIMATION_TYPE_OUT,
-        false,
-        true
-    );
-    start_workspace->setVisible(false);
-
-    const PHLWORKSPACE big_ws = monitor->m_activeWorkspace;
-
-    rendering_standard_ws = true;
-    monitor->m_activeWorkspace = big_ws;
-    Animation::Workspace::startAnimation(
-        start_workspace,
-        Animation::Workspace::ANIMATION_TYPE_IN,
-        false,
-        true
-    );
-    big_ws->setVisible(true);
-
+    // The desktop behind the strip keeps its live workspace animations.
+    const auto big_ws = monitor->m_activeWorkspace;
     const CBox mon_box = {{0, 0}, monitor->m_transformedSize};
     // Render the current workspace on the screen
     ((render_workspace_t)(render_workspace_hook->m_original))(
@@ -383,15 +333,6 @@ void HTLayoutLinear::render(CRenderContext& ctx) {
     blur_data.blur = (bool)HTConfig::value<Config::INTEGER>("linear:blur");
     blur_data.blurA = blur_strength->value();
     IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(blur_data));
-
-    Animation::Workspace::startAnimation(
-        start_workspace,
-        Animation::Workspace::ANIMATION_TYPE_OUT,
-        false,
-        true
-    );
-    big_ws->setVisible(false);
-    rendering_standard_ws = false;
 
     CBox view_box = {
         {0.f, calculate_y(monitor->m_transformedSize.y, view_offset->value(), HEIGHT)},
@@ -425,15 +366,6 @@ void HTLayoutLinear::render(CRenderContext& ctx) {
 
         render_workspace_at_box(ctx, monitor, workspace, time, ws_layout.box);
     }
-
-    monitor->m_activeWorkspace = start_workspace;
-    Animation::Workspace::startAnimation(
-        start_workspace,
-        Animation::Workspace::ANIMATION_TYPE_IN,
-        false,
-        true
-    );
-    start_workspace->setVisible(true);
 
     // Render dragged window at mouse cursor
     const PHTVIEW cursor_view = ht_manager->get_view_from_cursor();

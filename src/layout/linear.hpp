@@ -10,8 +10,6 @@ class HTLayoutLinear: public HTLayoutBase {
     PHLANIMVAR<float> blur_strength;
     PHLANIMVAR<float> dim_opacity;
 
-    bool rendering_standard_ws;
-
   public:
     HTLayoutLinear(VIEWID view_id);
     virtual ~HTLayoutLinear() = default;
@@ -28,7 +26,6 @@ class HTLayoutLinear: public HTLayoutBase {
     virtual bool on_mouse_axis(double delta);
 
     virtual bool should_manage_mouse();
-    virtual bool should_render_window(PHLWINDOW window);
     virtual float drag_window_scale();
     virtual void init_position();
     virtual void build_overview_layout(HTViewStage stage);
