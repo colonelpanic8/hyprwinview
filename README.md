@@ -53,9 +53,10 @@ default. Use `hyprpm --no-nix add ...` only when the system environment already
 provides Hyprland headers and the build dependencies listed in
 `CMakeLists.txt`.
 
-Version 0.3.0 includes both overview modes and requires Hyprland v0.57.0. The
-`hyprpm` compatibility pins for Hyprland v0.56.0, v0.56.1, and v0.56.2 select
-the 0.2.2 release. See [the changelog](CHANGELOG.md) for release fixes.
+Version 0.3.0 includes both overview modes and supports Hyprland v0.57.0,
+v0.57.1, and v0.57.2. The `hyprpm` compatibility pins for Hyprland v0.56.0,
+v0.56.1, and v0.56.2 select the 0.2.2 release. See [the changelog](CHANGELOG.md)
+for release fixes.
 
 Workspace grid rows, columns, and layers are each limited to 1–32, bounding
 allocation to 32,768 slots per monitor.
