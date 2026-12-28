@@ -394,7 +394,7 @@ struct WindowOverview {
         g_consumedKeys.press(event.keycode, Winview::EKeyAction::SWALLOW);
         return true;
     }
-    void stopFilterDeleteRepeat() {}
+    void handleKeyRelease(uint32_t) {}
     void selectAt(Vector2D) {
         ++clicks;
     }

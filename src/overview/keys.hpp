@@ -100,6 +100,7 @@ namespace Winview {
         SWALLOW,
     };
 
+    // PASS leaves the key to Hyprland's binds; the overview keeps it from clients afterwards.
     EKeyAction classifyKey(const SKeyBindings& bindings, bool filterMode, const SKeyChord& pressed,
                            bool producesText);
 

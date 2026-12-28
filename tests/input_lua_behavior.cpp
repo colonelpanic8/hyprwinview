@@ -104,33 +104,28 @@ static void testFilterKeys() {
     expect(filter(XKB_KEY_u, Winview::MOD_CTRL, false) == EKeyAction::CLEAR_FILTER,
            "ctrl+u did not clear");
     expect(filter(XKB_KEY_u, Winview::MOD_CTRL | Winview::MOD_SUPER, false) == EKeyAction::PASS,
-           "ctrl+super+u was swallowed in filter mode");
+           "ctrl+super+u was captured in filter mode");
     expect(filter(XKB_KEY_u, Winview::MOD_CTRL | Winview::MOD_ALT, false) == EKeyAction::PASS,
-           "ctrl+alt+u was swallowed in filter mode");
+           "ctrl+alt+u was captured in filter mode");
 
     expect(filter(XKB_KEY_Tab, Winview::MOD_SUPER, false) == EKeyAction::PASS,
-           "super+tab was swallowed in filter mode");
+           "super+tab was captured in filter mode");
     expect(filter(XKB_KEY_Escape, Winview::MOD_SUPER, false) == EKeyAction::PASS,
-           "super+escape was swallowed in filter mode");
+           "super+escape was captured in filter mode");
     expect(filter(XKB_KEY_x, Winview::MOD_ALT, false) == EKeyAction::PASS,
-           "alt+x was swallowed in filter mode");
+           "alt+x was captured in filter mode");
     expect(filter(XKB_KEY_BackSpace, Winview::MOD_SUPER, false) == EKeyAction::PASS,
-           "super+backspace was swallowed in filter mode");
+           "super+backspace was captured in filter mode");
     expect(filter(XKB_KEY_Super_L, Winview::MOD_SUPER, false) == EKeyAction::PASS,
-           "modifier press was swallowed in filter mode");
+           "modifier press was captured in filter mode");
     expect(filter(XKB_KEY_Control_L, Winview::MOD_CTRL, false) == EKeyAction::PASS,
-           "ctrl press was swallowed in filter mode");
+           "ctrl press was captured in filter mode");
     expect(filter(XKB_KEY_Shift_L, 0, false) == EKeyAction::PASS,
-           "shift press was swallowed in filter mode");
+           "shift press was captured in filter mode");
 
-    expect(filter(XKB_KEY_c, Winview::MOD_CTRL, false) == EKeyAction::SWALLOW,
-           "ctrl+c leaked to the client in filter mode");
-    expect(filter(XKB_KEY_q, Winview::MOD_CTRL, false) == EKeyAction::SWALLOW,
-           "ctrl+q leaked to the client in filter mode");
-    expect(filter(XKB_KEY_Tab, 0, false) == EKeyAction::SWALLOW,
-           "tab leaked to the client in filter mode");
-    expect(filter(XKB_KEY_F5, 0, false) == EKeyAction::SWALLOW,
-           "f5 leaked to the client in filter mode");
+    for (const auto KEYSYM : {XKB_KEY_Tab, XKB_KEY_F5, XKB_KEY_XF86AudioRaiseVolume})
+        expect(filter(KEYSYM, 0, false) == EKeyAction::PASS,
+               "unbound key was withheld from Hyprland's binds in filter mode");
 }
 
 static void testConsumedKeys() {

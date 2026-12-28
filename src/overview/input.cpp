@@ -48,6 +48,12 @@ static constexpr Winview::KeySetArray<KeySetting> KEY_SET_SETTINGS = {
     &WinviewConfig::PKEYSFILTERDOWN,
 };
 
+// Dispatched after Hyprland's binds and before the focused client.
+class CClientKeyBlocker : public IKeyboardEventHandler {
+  public:
+    void onKeyboardKey(const IKeyboard::SKeyEvent&, SP<IKeyboard>) override {}
+};
+
 static Winview::CKeyOverrideState g_keyOverrides;
 static Winview::CConsumedKeys     g_consumedKeys;
 static Winview::CConsumedButtons  g_consumedButtons;
@@ -134,27 +140,34 @@ bool CWindowOverview::handleKeyPress(const IKeyboard::SKeyEvent& event) {
 
     g_consumedKeys.press(event.keycode, ACTION);
 
+    stopKeyRepeat();
+    if (runRepeatableAction(ACTION)) {
+        startKeyRepeat(*KEYBOARD, event.keycode, ACTION);
+        return true;
+    }
+
     switch (ACTION) {
-        case EKeyAction::PASS:
-        case EKeyAction::SWALLOW: break;
-        case EKeyAction::LEFT: moveSelection(-1, 0); break;
-        case EKeyAction::RIGHT: moveSelection(1, 0); break;
-        case EKeyAction::UP: moveSelection(0, -1); break;
-        case EKeyAction::DOWN: moveSelection(0, 1); break;
         case EKeyAction::DEFAULT_ACTION: runDefaultSelected(); break;
         case EKeyAction::BRING: runSelected(true); break;
         case EKeyAction::BRING_REPLACE: runSelected(true, true); break;
         case EKeyAction::CLOSE: close(false); break;
         case EKeyAction::TOGGLE_FILTER: toggleFilterMode(); break;
-        case EKeyAction::DELETE_CHARACTER:
-            deleteFilterCharacter();
-            startFilterDeleteRepeat();
-            break;
         case EKeyAction::CLEAR_FILTER: setFilterQuery(""); break;
         case EKeyAction::INSERT_TEXT: setFilterQuery(filterQuery + TEXT); break;
+        default: break;
     }
 
     return true;
+}
+
+void CWindowOverview::handleKeyRelease(uint32_t keycode) {
+    if (keyRepeat && keyRepeat->keycode == keycode)
+        stopKeyRepeat();
+}
+
+void CWindowOverview::captureClientKeys() {
+    clientKeyBlocker = makeShared<CClientKeyBlocker>();
+    g_pSeatManager->m_keyboardEventHandlers.push(clientKeyBlocker);
 }
 
 void handleOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info) {
@@ -172,8 +185,8 @@ void handleOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& 
         }
     } else if (event.state == WL_KEYBOARD_KEY_STATE_RELEASED) {
         const auto PRESSED = g_consumedKeys.release(event.keycode);
-        if (PRESSED == Winview::EKeyAction::DELETE_CHARACTER && g_pWindowOverview)
-            g_pWindowOverview->stopFilterDeleteRepeat();
+        if (g_pWindowOverview)
+            g_pWindowOverview->handleKeyRelease(event.keycode);
         consumed = PRESSED.has_value();
     } else
         consumed = g_consumedKeys.held(event.keycode);

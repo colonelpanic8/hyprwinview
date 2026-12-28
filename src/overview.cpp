@@ -318,6 +318,9 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
             selectAt(pMonitor->m_position + event.pos * pMonitor->m_size);
         });
 
+    mouseAxisHook = Event::bus()->m_events.input.mouse.axis.listen(
+        [](const IPointer::SAxisEvent&, Event::SCallbackInfo& info) { info.cancelled = true; });
+
     auto refreshWindows = [this] {
         windowsDirty = true;
         damage();
@@ -338,6 +341,7 @@ CWindowOverview::CWindowOverview(const PHLMONITOR& monitor, SWindowOverviewOptio
                                                      Pointer::Cursor::CURSOR_OVERRIDE_UNKNOWN);
     cursorOverrideSet = true;
 
+    captureClientKeys();
     damage();
 }
 
@@ -346,10 +350,8 @@ CWindowOverview::~CWindowOverview() {
         Pointer::Cursor::overrideController->unsetOverride(
             Pointer::Cursor::CURSOR_OVERRIDE_UNKNOWN);
 
-    stopFilterDeleteRepeat();
-    if (filterDeleteRepeatTimer && g_pEventLoopManager)
-        g_pEventLoopManager->removeTimer(filterDeleteRepeatTimer);
-    filterDeleteRepeatTimer.reset();
+    if (keyRepeatTimer && g_pEventLoopManager)
+        g_pEventLoopManager->removeTimer(keyRepeatTimer);
 
     allPreviews.clear();
     previews.clear();
@@ -893,36 +895,55 @@ bool CWindowOverview::deleteFilterCharacter() {
     return true;
 }
 
-void CWindowOverview::startFilterDeleteRepeat() {
-    filterDeleteHeld = true;
+bool CWindowOverview::runRepeatableAction(Winview::EKeyAction action) {
+    using Winview::EKeyAction;
 
-    if (!filterDeleteRepeatTimer) {
-        filterDeleteRepeatTimer = makeShared<CEventLoopTimer>(
-            std::nullopt,
-            [this](const SP<CEventLoopTimer>& self, void*) {
-                if (!filterDeleteHeld || closing)
-                    return;
-
-                deleteFilterCharacter();
-                self->updateTimeout(std::chrono::milliseconds(35));
-            },
-            nullptr);
-
-        if (g_pEventLoopManager)
-            g_pEventLoopManager->addTimer(filterDeleteRepeatTimer);
+    switch (action) {
+        case EKeyAction::LEFT: moveSelection(-1, 0); return true;
+        case EKeyAction::RIGHT: moveSelection(1, 0); return true;
+        case EKeyAction::UP: moveSelection(0, -1); return true;
+        case EKeyAction::DOWN: moveSelection(0, 1); return true;
+        case EKeyAction::DELETE_CHARACTER: deleteFilterCharacter(); return true;
+        default: return false;
     }
-
-    filterDeleteRepeatTimer->updateTimeout(std::chrono::milliseconds(300));
 }
 
-void CWindowOverview::stopFilterDeleteRepeat() {
-    filterDeleteHeld = false;
-    if (filterDeleteRepeatTimer)
-        filterDeleteRepeatTimer->updateTimeout(std::nullopt);
+void CWindowOverview::startKeyRepeat(const IKeyboard& keyboard, std::uint32_t keycode,
+                                     Winview::EKeyAction action) {
+    if (keyboard.m_repeatRate <= 0 || !g_pEventLoopManager)
+        return;
+
+    keyRepeat = SKeyRepeat{
+        .keycode  = keycode,
+        .action   = action,
+        .interval = std::chrono::milliseconds(std::max(1, 1000 / keyboard.m_repeatRate)),
+    };
+
+    if (!keyRepeatTimer) {
+        keyRepeatTimer = makeShared<CEventLoopTimer>(
+            std::nullopt,
+            [this](const SP<CEventLoopTimer>& self, void*) {
+                if (!keyRepeat || closing)
+                    return;
+
+                runRepeatableAction(keyRepeat->action);
+                self->updateTimeout(keyRepeat->interval);
+            },
+            nullptr);
+        g_pEventLoopManager->addTimer(keyRepeatTimer);
+    }
+
+    keyRepeatTimer->updateTimeout(std::chrono::milliseconds(std::max(1, keyboard.m_repeatDelay)));
+}
+
+void CWindowOverview::stopKeyRepeat() {
+    keyRepeat.reset();
+    if (keyRepeatTimer)
+        keyRepeatTimer->updateTimeout(std::nullopt);
 }
 
 void CWindowOverview::toggleFilterMode() {
-    stopFilterDeleteRepeat();
+    stopKeyRepeat();
     filterMode = !filterMode;
     damage();
 }
@@ -987,7 +1008,9 @@ void CWindowOverview::close(bool focusSelection, bool bringSelection,
     if (closing)
         return;
 
-    stopFilterDeleteRepeat();
+    stopKeyRepeat();
+    // Typing already belongs to the window that is about to be revealed.
+    clientKeyBlocker.reset();
 
     if (cursorOverrideSet) {
         Pointer::Cursor::overrideController->unsetOverride(

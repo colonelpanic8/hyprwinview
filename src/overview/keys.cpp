@@ -86,12 +86,6 @@ namespace Winview {
             SKeyRule{EKeySet::FILTER_DOWN, EKeyAction::DOWN},
         };
 
-        bool isModifierKeysym(xkb_keysym_t keysym) {
-            return (keysym >= XKB_KEY_Shift_L && keysym <= XKB_KEY_Hyper_R) ||
-                (keysym >= XKB_KEY_ISO_Lock && keysym <= XKB_KEY_ISO_Level5_Lock) ||
-                keysym == XKB_KEY_Mode_switch || keysym == XKB_KEY_Num_Lock;
-        }
-
         template <std::size_t N>
         std::optional<EKeyAction> firstMatch(const std::array<SKeyRule, N>& rules,
                                              const SKeyBindings&            bindings,
@@ -207,9 +201,7 @@ namespace Winview {
         if (producesText)
             return EKeyAction::INSERT_TEXT;
 
-        // Only global chords and bare modifiers reach Hyprland; anything else would land in the
-        // client hidden under the overview.
-        return GLOBAL_CHORD || isModifierKeysym(KEYSYM) ? EKeyAction::PASS : EKeyAction::SWALLOW;
+        return EKeyAction::PASS;
     }
 
     void CConsumedKeys::press(std::uint32_t keycode, EKeyAction action) {

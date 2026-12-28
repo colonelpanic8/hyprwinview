@@ -18,6 +18,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 class CEventLoopTimer;
+class IKeyboardEventHandler;
 namespace Render {
     class CRenderContext;
 }
@@ -74,9 +75,13 @@ class CWindowOverview {
     void                runSelected(bool bring, bool replaceInitial = false);
     void                runDefaultSelected();
     bool                handleKeyPress(const IKeyboard::SKeyEvent& event);
+    void                handleKeyRelease(std::uint32_t keycode);
+    void                captureClientKeys();
     bool                deleteFilterCharacter();
-    void                startFilterDeleteRepeat();
-    void                stopFilterDeleteRepeat();
+    bool                runRepeatableAction(Winview::EKeyAction action);
+    void                startKeyRepeat(const IKeyboard& keyboard, std::uint32_t keycode,
+                                       Winview::EKeyAction action);
+    void                stopKeyRepeat();
     void                setFilterQuery(std::string query, bool animate = true);
     double              animationVisibleAmount() const;
     double              tileAnimationVisibleAmount(size_t index) const;
@@ -113,7 +118,6 @@ class CWindowOverview {
     bool                                  closing            = false;
     bool                                  filterMode         = false;
     bool                                  filterAnimating    = false;
-    bool                                  filterDeleteHeld   = false;
     bool                                  cursorOverrideSet  = false;
     bool                                  windowsDirty       = false;
     bool                                  titlesDirty        = false;
@@ -121,11 +125,21 @@ class CWindowOverview {
     std::chrono::steady_clock::time_point filterAnimationStartedAt;
     std::chrono::steady_clock::time_point frameNow;
 
-    SP<CEventLoopTimer>                   filterDeleteRepeatTimer;
-    CHyprSignalListener                   mouseMoveHook;
-    CHyprSignalListener                   touchMoveHook;
-    CHyprSignalListener                   touchDownHook;
-    std::vector<CHyprSignalListener>      windowChangeHooks;
+    struct SKeyRepeat {
+        std::uint32_t             keycode = 0;
+        Winview::EKeyAction       action  = Winview::EKeyAction::PASS;
+        std::chrono::milliseconds interval{};
+    };
+    std::optional<SKeyRepeat> keyRepeat;
+    // While alive, keys that neither the overview nor a Hyprland bind used are kept from clients.
+    // The seat still withholds the release of a key it gave to this after it is gone.
+    SP<IKeyboardEventHandler>        clientKeyBlocker;
+    SP<CEventLoopTimer>              keyRepeatTimer;
+    CHyprSignalListener              mouseAxisHook;
+    CHyprSignalListener              mouseMoveHook;
+    CHyprSignalListener              touchMoveHook;
+    CHyprSignalListener              touchDownHook;
+    std::vector<CHyprSignalListener> windowChangeHooks;
 
     friend void handleOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info);
 };
