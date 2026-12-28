@@ -208,6 +208,102 @@ static void testSilencedStreams() {
            "one audible channel did not count");
 }
 
+static void testStringPropsAndUnknownFields() {
+    static constexpr std::string_view BATCH = R"([
+  {
+    "id": "66",
+    "type": "PipeWire:Interface:Client",
+    "extra_nested": { "a": [1, 2, {"b": true}], "c": null },
+    "info": {
+      "unknown_info_key": [ "ignored", 42 ],
+      "props": {
+        "application.name": "spotify",
+        "application.process.binary": ".spotify-wrapped",
+        "application.process.id": "36297",
+        "client.api": "pipewire-pulse",
+        "pipewire.sec.pid": "1383337",
+        "window.x11.xid": "12345",
+        "unused.flag": true,
+        "unused.null": null
+      }
+    }
+  },
+  {
+    "id": 68,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "state": "running",
+      "props": {
+        "client.id": "66",
+        "media.class": "Stream/Output/Audio",
+        "media.name": "Spotify",
+        "application.id": null,
+        "pipewire.access.portal.app_id": "com.spotify.Client",
+        "window.x11.xid": "not-a-number",
+        "unknown.prop": { "nested": [1, 2, 3] }
+      },
+      "params": {
+        "EnumFormat": [ { "mediaType": "audio", "rate": { "min": 1, "max": 384000 } } ],
+        "Props": [
+          {
+            "volume": 1.0,
+            "mute": false,
+            "softMute": null,
+            "channelVolumes": [ 0.5, "ignored", 0.5 ],
+            "extraParam": [ "FL", "FR" ]
+          }
+        ]
+      }
+    }
+  }
+]
+)";
+    Audio::CPwDumpReader              reader;
+    expect(reader.feed(BATCH) == true, "string-encoded numeric props batch was not applied");
+    const SStream EXPECTED = {
+        .id        = 68,
+        .pid       = 36297,
+        .appName   = "spotify",
+        .binary    = ".spotify-wrapped",
+        .appId     = "com.spotify.Client",
+        .mediaName = "Spotify",
+        .x11Xid    = 12345,
+    };
+    expect(reader.audibleStreams() == std::vector{EXPECTED},
+           "string-encoded numeric props or portal app_id were not parsed correctly");
+}
+
+static void testMultipleBatchesInOneChunk() {
+    using namespace std::chrono_literals;
+    Audio::CPwDumpReader reader;
+    const auto           NOW   = Audio::Clock::time_point{} + 5s;
+    const auto           SPLIT = PW_PLAY_REMOVED.find("info");
+
+    std::string          combined;
+    combined.append(INITIAL);
+    combined.append(PW_PLAY_STARTED);
+    combined.append(PW_PLAY_REMOVED.substr(0, SPLIT));
+
+    expect(reader.feed(combined, NOW) == true, "combined batches chunk was not applied");
+    const SStream PW_PLAY = {
+        .id          = 100,
+        .pid         = 294259,
+        .appName     = "pw-play",
+        .binary      = "pw-cat",
+        .appId       = "",
+        .mediaName   = "hwv-silence-test",
+        .x11Xid      = std::nullopt,
+        .activeSince = NOW,
+    };
+    expect(reader.audibleStreams() == std::vector{SPOTIFY, PW_PLAY},
+           "multiple batches in one chunk did not preserve initial vs later timestamps");
+
+    expect(reader.feed(PW_PLAY_REMOVED.substr(SPLIT), NOW + 1s) == true,
+           "trailing partial batch completion was not applied");
+    expect(reader.audibleStreams() == std::vector{SPOTIFY},
+           "trailing removal batch did not remove node");
+}
+
 static void testMalformedBatch() {
     Audio::CPwDumpReader reader;
     expect(!reader.feed("[\n  { \"id\": 1,\n]\n"), "a malformed batch was accepted");
@@ -216,6 +312,8 @@ static void testMalformedBatch() {
 int main() {
     testBatches();
     testSilencedStreams();
+    testStringPropsAndUnknownFields();
+    testMultipleBatchesInOneChunk();
     testMalformedBatch();
     std::cout << "pw-dump reader tests passed\n";
 }

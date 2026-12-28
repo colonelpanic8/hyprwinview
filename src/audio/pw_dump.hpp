@@ -36,7 +36,7 @@ namespace Audio {
             Clock::time_point activeSince;
         };
 
-        std::expected<void, std::string> applyBatch(const std::string& json, Clock::time_point now);
+        std::expected<void, std::string> applyBatch(std::string_view json, Clock::time_point now);
         std::vector<SStream>             computeStreams() const;
 
         std::string                      pending;

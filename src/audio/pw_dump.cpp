@@ -4,101 +4,304 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <format>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace Audio {
     namespace {
-        using Json = glz::generic;
-
         constexpr std::size_t MAX_PENDING_BYTES = std::size_t{64} << 20;
 
-        const Json*           field(const Json& object, std::string_view key) {
-            if (!object.is_object())
-                return nullptr;
-            const auto& MAP = object.get_object();
-            const auto  IT  = MAP.find(key);
-            return IT == MAP.end() ? nullptr : &IT->second;
-        }
-
-        std::string string(const Json* value) {
-            const auto* text = value ? value->get_if<std::string>() : nullptr;
-            return text ? *text : std::string{};
+        template <auto Opts>
+        bool prepareFlexRead(glz::is_context auto&& ctx, auto&& it, auto end) noexcept {
+            if constexpr (!glz::check_ws_handled(Opts)) {
+                if (glz::skip_ws<Opts>(ctx, it, end))
+                    return false;
+            }
+            if constexpr (!Opts.null_terminated) {
+                if (it == end) [[unlikely]] {
+                    ctx.error = glz::error_code::end_reached;
+                    return false;
+                }
+            }
+            return true;
         }
 
         // Accepts a JSON number or a decimal string; PulseAudio clients send props as strings.
-        std::optional<int64_t> integer(const Json* value) {
-            if (!value)
-                return std::nullopt;
-            if (const auto* number = value->get_if<double>())
-                return static_cast<int64_t>(*number);
-            if (const auto* text = value->get_if<std::string>()) {
-                int64_t    parsed = 0;
-                const auto RESULT =
-                    std::from_chars(text->data(), text->data() + text->size(), parsed);
-                if (RESULT.ec == std::errc{} && RESULT.ptr == text->data() + text->size())
-                    return parsed;
-            }
-            return std::nullopt;
-        }
+        // Unexpected JSON types are skipped so unrelated PipeWire objects never fail a batch.
+        struct SFlexInt {
+            std::optional<int64_t> value;
+        };
 
-        std::optional<Pid> pid(const Json* value) {
-            const auto PARSED = integer(value);
-            if (!PARSED || *PARSED <= 0)
-                return std::nullopt;
-            return static_cast<Pid>(*PARSED);
-        }
+        struct SFlexString {
+            std::string value;
+        };
 
-        std::optional<uint32_t> id(const Json* value) {
-            const auto PARSED = integer(value);
-            if (!PARSED || *PARSED < 0)
-                return std::nullopt;
-            return static_cast<uint32_t>(*PARSED);
-        }
+        struct SFlexBool {
+            bool value = false;
+        };
 
-        CPwDumpReader::SProps readProps(const Json& props) {
-            auto appId = string(field(props, "application.id"));
-            if (appId.empty())
-                appId = string(field(props, "pipewire.access.portal.app_id"));
-            return {
-                .api       = string(field(props, "client.api")),
-                .appName   = string(field(props, "application.name")),
-                .binary    = string(field(props, "application.process.binary")),
-                .appId     = std::move(appId),
-                .mediaName = string(field(props, "media.name")),
-                .processId = pid(field(props, "application.process.id")),
-                .secPid    = pid(field(props, "pipewire.sec.pid")),
-                .x11Xid    = id(field(props, "window.x11.xid")),
-                .clientId  = id(field(props, "client.id")),
+        struct SFlexDouble {
+            std::optional<double> value;
+        };
+
+        template <typename T>
+        struct SFlexOptionalObject {
+            std::optional<T> value;
+        };
+
+        template <typename T>
+        struct SFlexOptionalArray {
+            std::optional<std::vector<T>> value;
+        };
+
+        struct SRawProps {
+            SFlexString api;
+            SFlexString appName;
+            SFlexString binary;
+            SFlexString appId;
+            SFlexString portalAppId;
+            SFlexString mediaClass;
+            SFlexString mediaName;
+            SFlexInt    processId;
+            SFlexInt    secPid;
+            SFlexInt    x11Xid;
+            SFlexInt    clientId;
+
+            struct glaze {
+                using T                     = SRawProps;
+                static constexpr auto value = glz::object(
+                    "client.api", &T::api, "application.name", &T::appName,
+                    "application.process.binary", &T::binary, "application.id", &T::appId,
+                    "pipewire.access.portal.app_id", &T::portalAppId, "media.class", &T::mediaClass,
+                    "media.name", &T::mediaName, "application.process.id", &T::processId,
+                    "pipewire.sec.pid", &T::secPid, "window.x11.xid", &T::x11Xid, "client.id",
+                    &T::clientId);
             };
+        };
+
+        struct SRawParamProps {
+            SFlexBool                       mute;
+            SFlexBool                       softMute;
+            SFlexOptionalArray<SFlexDouble> channelVolumes;
+
+            struct glaze {
+                using T = SRawParamProps;
+                static constexpr auto value =
+                    glz::object("mute", &T::mute, "softMute", &T::softMute, "channelVolumes",
+                                &T::channelVolumes);
+            };
+        };
+
+        struct SRawParams {
+            SFlexOptionalArray<SRawParamProps> props;
+
+            struct glaze {
+                using T                     = SRawParams;
+                static constexpr auto value = glz::object("Props", &T::props);
+            };
+        };
+
+        struct SRawInfo {
+            SFlexString                     state;
+            SFlexOptionalObject<SRawProps>  props;
+            SFlexOptionalObject<SRawParams> params;
+
+            struct glaze {
+                using T = SRawInfo;
+                static constexpr auto value =
+                    glz::object("state", &T::state, "props", &T::props, "params", &T::params);
+            };
+        };
+
+        struct SRawRecord {
+            SFlexInt                      id;
+            SFlexString                   type;
+            SFlexOptionalObject<SRawInfo> info;
+
+            struct glaze {
+                using T = SRawRecord;
+                static constexpr auto value =
+                    glz::object("id", &T::id, "type", &T::type, "info", &T::info);
+            };
+        };
+    }
+}
+
+template <>
+struct glz::from<glz::JSON, Audio::SFlexInt> {
+    template <auto Opts>
+    static void op(Audio::SFlexInt& value, glz::is_context auto&& ctx, auto&& it, auto end) {
+        if (!Audio::prepareFlexRead<Opts>(ctx, it, end))
+            return;
+        if (*it == '"') {
+            ctx.scratch.clear();
+            glz::parse<glz::JSON>::op<glz::ws_handled<Opts>()>(ctx.scratch, ctx, it, end);
+            if (ctx.error != glz::error_code::none) [[unlikely]]
+                return;
+            int64_t    parsed = 0;
+            const auto RESULT = std::from_chars(ctx.scratch.data(),
+                                                ctx.scratch.data() + ctx.scratch.size(), parsed);
+            if (RESULT.ec == std::errc{} && RESULT.ptr == ctx.scratch.data() + ctx.scratch.size())
+                value.value = parsed;
+            else
+                value.value.reset();
+            return;
+        }
+        if ((*it >= '0' && *it <= '9') || *it == '-') {
+            double number = 0.0;
+            glz::parse<glz::JSON>::op<glz::ws_handled<Opts>()>(number, ctx, it, end);
+            if (ctx.error != glz::error_code::none) [[unlikely]]
+                return;
+            if (std::isfinite(number) &&
+                number >= static_cast<double>(std::numeric_limits<int64_t>::min()) &&
+                number < 9223372036854775808.0)
+                value.value = static_cast<int64_t>(number);
+            else
+                value.value.reset();
+            return;
+        }
+        value.value.reset();
+        glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>(ctx, it, end);
+    }
+};
+
+template <>
+struct glz::from<glz::JSON, Audio::SFlexString> {
+    template <auto Opts>
+    static void op(Audio::SFlexString& value, glz::is_context auto&& ctx, auto&& it, auto end) {
+        if (!Audio::prepareFlexRead<Opts>(ctx, it, end))
+            return;
+        if (*it == '"') {
+            glz::parse<glz::JSON>::op<glz::ws_handled<Opts>()>(value.value, ctx, it, end);
+            return;
+        }
+        value.value.clear();
+        glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>(ctx, it, end);
+    }
+};
+
+template <>
+struct glz::from<glz::JSON, Audio::SFlexBool> {
+    template <auto Opts>
+    static void op(Audio::SFlexBool& value, glz::is_context auto&& ctx, auto&& it, auto end) {
+        if (!Audio::prepareFlexRead<Opts>(ctx, it, end))
+            return;
+        if (*it == 't' || *it == 'f') {
+            glz::parse<glz::JSON>::op<glz::ws_handled<Opts>()>(value.value, ctx, it, end);
+            return;
+        }
+        value.value = false;
+        glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>(ctx, it, end);
+    }
+};
+
+template <>
+struct glz::from<glz::JSON, Audio::SFlexDouble> {
+    template <auto Opts>
+    static void op(Audio::SFlexDouble& value, glz::is_context auto&& ctx, auto&& it, auto end) {
+        if (!Audio::prepareFlexRead<Opts>(ctx, it, end))
+            return;
+        if ((*it >= '0' && *it <= '9') || *it == '-') {
+            double number = 0.0;
+            glz::parse<glz::JSON>::op<glz::ws_handled<Opts>()>(number, ctx, it, end);
+            if (ctx.error != glz::error_code::none) [[unlikely]]
+                return;
+            value.value = number;
+            return;
+        }
+        value.value.reset();
+        glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>(ctx, it, end);
+    }
+};
+
+template <typename T>
+struct glz::from<glz::JSON, Audio::SFlexOptionalObject<T>> {
+    template <auto Opts>
+    static void op(Audio::SFlexOptionalObject<T>& value, glz::is_context auto&& ctx, auto&& it,
+                   auto end) {
+        if (!Audio::prepareFlexRead<Opts>(ctx, it, end))
+            return;
+        if (*it == '{') {
+            value.value.emplace();
+            glz::parse<glz::JSON>::op<glz::ws_handled<Opts>()>(*value.value, ctx, it, end);
+            return;
+        }
+        value.value.reset();
+        glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>(ctx, it, end);
+    }
+};
+
+template <typename T>
+struct glz::from<glz::JSON, Audio::SFlexOptionalArray<T>> {
+    template <auto Opts>
+    static void op(Audio::SFlexOptionalArray<T>& value, glz::is_context auto&& ctx, auto&& it,
+                   auto end) {
+        if (!Audio::prepareFlexRead<Opts>(ctx, it, end))
+            return;
+        if (*it == '[') {
+            value.value.emplace();
+            glz::parse<glz::JSON>::op<glz::ws_handled<Opts>()>(*value.value, ctx, it, end);
+            return;
+        }
+        value.value.reset();
+        glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>(ctx, it, end);
+    }
+};
+
+namespace Audio {
+    namespace {
+        std::optional<Pid> toPid(const SFlexInt& raw) {
+            if (!raw.value || *raw.value <= 0 || *raw.value > std::numeric_limits<Pid>::max())
+                return std::nullopt;
+            return static_cast<Pid>(*raw.value);
         }
 
-        bool bool_(const Json* value) {
-            const auto* flag = value ? value->get_if<bool>() : nullptr;
-            return flag && *flag;
+        std::optional<uint32_t> toId(const SFlexInt& raw) {
+            if (!raw.value || *raw.value < 0 || *raw.value > std::numeric_limits<uint32_t>::max())
+                return std::nullopt;
+            return static_cast<uint32_t>(*raw.value);
+        }
+
+        CPwDumpReader::SProps readProps(SRawProps& props) {
+            auto appId = std::move(props.appId.value);
+            if (appId.empty())
+                appId = std::move(props.portalAppId.value);
+            return {
+                .api       = std::move(props.api.value),
+                .appName   = std::move(props.appName.value),
+                .binary    = std::move(props.binary.value),
+                .appId     = std::move(appId),
+                .mediaName = std::move(props.mediaName.value),
+                .processId = toPid(props.processId),
+                .secPid    = toPid(props.secPid),
+                .x11Xid    = toId(props.x11Xid),
+                .clientId  = toId(props.clientId),
+            };
         }
 
         // Running and not silenced by mute or zero volume. Missing volume params count as
         // audible; only explicit evidence silences a stream.
-        bool audible(const Json& info) {
-            if (string(field(info, "state")) != "running")
+        bool audible(const SRawInfo& info) {
+            if (info.state.value != "running")
                 return false;
 
-            const auto* params = field(info, "params");
-            const auto* props  = params ? field(*params, "Props") : nullptr;
-            if (!props || !props->is_array())
+            if (!info.params.value || !info.params.value->props.value)
                 return true;
-            for (const auto& entry : props->get_array()) {
-                if (bool_(field(entry, "mute")) || bool_(field(entry, "softMute")))
+            for (const auto& entry : *info.params.value->props.value) {
+                if (entry.mute.value || entry.softMute.value)
                     return false;
-                const auto* volumes = field(entry, "channelVolumes");
-                if (!volumes || !volumes->is_array())
+                if (!entry.channelVolumes.value)
                     continue;
-                const auto& VALUES = volumes->get_array();
-                if (std::ranges::none_of(VALUES, [](const Json& volume) {
-                        const auto* number = volume.get_if<double>();
-                        return number && *number > 0.0;
-                    }))
+                if (std::ranges::none_of(*entry.channelVolumes.value,
+                                         [](const SFlexDouble& volume) {
+                                             return volume.value && *volume.value > 0.0;
+                                         }))
                     return false;
             }
             return true;
@@ -117,26 +320,37 @@ namespace Audio {
                                                          Clock::time_point now) {
         pending.append(bytes);
 
-        bool        applied = false;
-        std::size_t start   = 0;
+        bool        applied   = false;
+        std::size_t consumed  = 0;
+        std::size_t lineStart = 0;
         while (true) {
-            const auto NEWLINE = pending.find('\n', start);
+            const auto NEWLINE = pending.find('\n', lineStart);
             if (NEWLINE == std::string::npos)
                 break;
-            const std::string_view LINE(pending.data() + start, NEWLINE - start);
-            start = NEWLINE + 1;
+            const std::string_view LINE(pending.data() + lineStart, NEWLINE - lineStart);
+            lineStart = NEWLINE + 1;
             if (LINE != "]" && LINE != "]\r")
                 continue;
 
+            const std::string_view BATCH(pending.data() + consumed, lineStart - consumed);
+            consumed = lineStart;
             // The initial dump describes pre-existing streams, regardless of which adapter starts first.
-            auto result = applyBatch(pending.substr(0, start), initial ? Clock::time_point{} : now);
-            pending.erase(0, start);
-            start = 0;
-            if (!result)
+            auto result = applyBatch(BATCH, initial ? Clock::time_point{} : now);
+            if (!result) {
+                if (consumed == pending.size())
+                    pending.clear();
+                else
+                    pending.erase(0, consumed);
                 return std::unexpected(std::move(result.error()));
+            }
             initial = false;
             applied = true;
         }
+
+        if (consumed == pending.size())
+            pending.clear();
+        else if (consumed > 0)
+            pending.erase(0, consumed);
 
         if (pending.size() > MAX_PENDING_BYTES)
             return std::unexpected("pw-dump batch exceeds 64 MiB without a terminator");
@@ -149,39 +363,36 @@ namespace Audio {
         return true;
     }
 
-    std::expected<void, std::string> CPwDumpReader::applyBatch(const std::string& json,
-                                                               Clock::time_point  now) {
-        Json batch;
-        if (const auto ERROR = glz::read_json(batch, json))
+    std::expected<void, std::string> CPwDumpReader::applyBatch(std::string_view  json,
+                                                               Clock::time_point now) {
+        constexpr glz::opts     OPTS{.null_terminated = false, .error_on_unknown_keys = false};
+        std::vector<SRawRecord> batch;
+        if (const auto ERROR = glz::read<OPTS>(batch, json))
             return std::unexpected(
                 std::format("unreadable pw-dump batch: {}", glz::format_error(ERROR, json)));
-        if (!batch.is_array())
-            return std::unexpected("pw-dump batch is not an array");
 
-        for (const auto& record : batch.get_array()) {
-            const auto ID = id(field(record, "id"));
+        for (auto& record : batch) {
+            const auto ID = toId(record.id);
             if (!ID)
                 continue;
-            const auto* info = field(record, "info");
-            if (!info || info->is_null()) {
+            if (!record.info.value) {
                 nodes.erase(*ID);
                 clients.erase(*ID);
                 continue;
             }
 
-            const auto  TYPE  = string(field(record, "type"));
-            const auto* props = field(*info, "props");
-            if (TYPE == "PipeWire:Interface:Client" && props)
-                clients.insert_or_assign(*ID, readProps(*props));
-            else if (TYPE == "PipeWire:Interface:Node" && props &&
-                     string(field(*props, "media.class")) == "Stream/Output/Audio") {
+            auto& info = *record.info.value;
+            if (record.type.value == "PipeWire:Interface:Client" && info.props.value)
+                clients.insert_or_assign(*ID, readProps(*info.props.value));
+            else if (record.type.value == "PipeWire:Interface:Node" && info.props.value &&
+                     info.props.value->mediaClass.value == "Stream/Output/Audio") {
                 auto& node         = nodes[*ID];
-                node.props         = readProps(*props);
-                const bool AUDIBLE = audible(*info);
+                node.props         = readProps(*info.props.value);
+                const bool AUDIBLE = audible(info);
                 if (AUDIBLE && !node.audible)
                     node.activeSince = now;
                 node.audible = AUDIBLE;
-            } else if (TYPE == "PipeWire:Interface:Node")
+            } else if (record.type.value == "PipeWire:Interface:Node")
                 nodes.erase(*ID);
         }
         return {};
@@ -189,6 +400,7 @@ namespace Audio {
 
     std::vector<SStream> CPwDumpReader::computeStreams() const {
         std::vector<SStream> result;
+        result.reserve(nodes.size());
         for (const auto& [nodeId, node] : nodes) {
             if (!node.audible)
                 continue;
