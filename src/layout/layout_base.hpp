@@ -1,11 +1,11 @@
 #pragma once
 
+#include <array>
 #include <hyprland/src/SharedDefs.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/render/Context.hpp>
 #include <hyprutils/math/Box.hpp>
-#include <array>
 #include <optional>
 #include <string_view>
 #include <unordered_map>

@@ -1,11 +1,11 @@
 #pragma once
 
+#include <array>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/devices/IKeyboard.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
-#include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenTypes.hpp>
-#include <array>
+#include <hyprland/src/managers/input/InputManager.hpp>
 #include <unordered_set>
 
 #include "overview.hpp"

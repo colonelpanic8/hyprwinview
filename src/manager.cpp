@@ -1,9 +1,6 @@
 #include "manager.hpp"
 
 #include <algorithm>
-#include <unordered_set>
-#include <vector>
-
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
@@ -11,6 +8,8 @@
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
+#include <unordered_set>
+#include <vector>
 
 #include "config.hpp"
 #include "layout/grid.hpp"

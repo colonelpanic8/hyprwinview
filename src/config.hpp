@@ -1,9 +1,9 @@
 #pragma once
 
-#include <hyprland/src/plugins/PluginAPI.hpp>
-#include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
+#include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/config/values/ConfigValues.hpp>
+#include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprutils/math/Vector2D.hpp>
 
 #include "globals.hpp"

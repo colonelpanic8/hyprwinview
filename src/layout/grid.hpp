@@ -7,8 +7,8 @@
 #include "../types.hpp"
 #include "geometry.hpp"
 #include "grid_slots.hpp"
-#include "layout_base.hpp"
 #include "layer_scroll.hpp"
+#include "layout_base.hpp"
 
 class HTLayoutGrid: public HTLayoutBase {
   private:

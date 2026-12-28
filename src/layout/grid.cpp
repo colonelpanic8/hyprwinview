@@ -1,20 +1,17 @@
 #include "grid.hpp"
-#include "geometry.hpp"
 
 #include <algorithm>
-#include <unordered_set>
-
 #include <hyprland/src/Compositor.hpp>
+#include <hyprland/src/animation/AnimationManager.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
+#include <hyprland/src/config/shared/animation/AnimationTree.hpp>
+#include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
-#include <hyprland/src/animation/AnimationManager.hpp>
-#include <hyprland/src/config/shared/animation/AnimationTree.hpp>
+#include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
-#include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
-#include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/BorderPassElement.hpp>
@@ -22,6 +19,7 @@
 #include <hyprland/src/state/WorkspaceState.hpp>
 #include <hyprutils/math/Vector2D.hpp>
 #include <hyprutils/utils/ScopeGuard.hpp>
+#include <unordered_set>
 
 #include "../config.hpp"
 #include "../globals.hpp"
@@ -29,6 +27,7 @@
 #include "../render.hpp"
 #include "../selection_outline.hpp"
 #include "../types.hpp"
+#include "geometry.hpp"
 #include "src/layout/target/Target.hpp"
 
 using Hyprutils::Utils::CScopeGuard;

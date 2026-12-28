@@ -2,17 +2,17 @@
 
 #include <algorithm>
 #include <array>
-#include <utility>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/state/GlobalWindowController.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/macros.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
-#include <hyprland/src/layout/LayoutManager.hpp>
-#include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
+#include <utility>
 
 #include "config.hpp"
 #include "layout/geometry.hpp"

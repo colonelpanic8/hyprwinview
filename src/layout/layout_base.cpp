@@ -23,8 +23,8 @@
 #include "../globals.hpp"
 #include "../pass/pass_element.hpp"
 #include "../types.hpp"
-#include "layout_base.hpp"
 #include "geometry.hpp"
+#include "layout_base.hpp"
 
 HTLayoutBase::HTLayoutBase(VIEWID new_view_id) : view_id(new_view_id) {
     const auto config = Config::animationTree()->getAnimationPropertyConfig("workspaces");
