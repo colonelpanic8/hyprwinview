@@ -1,5 +1,6 @@
 #include "dispatcher.hpp"
 
+#include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 
 #include <memory>
@@ -36,6 +37,9 @@ namespace {
 
 SDispatchResult runWinviewCommand(const Winview::SOverviewCommand& command) {
     using Winview::EOverviewAction;
+
+    if (g_pSessionLockManager->isSessionLocked())
+        return {};
 
     switch (command.action) {
         case EOverviewAction::SELECT: closeWithSelection(false, false); return {};

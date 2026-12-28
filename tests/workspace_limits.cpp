@@ -1,3 +1,4 @@
+#include "workspace/layer.hpp"
 #include "workspace/limits.hpp"
 
 #include <cstdlib>
@@ -77,7 +78,27 @@ static void testGridSlotIndex() {
     expect(HT::grid_slot_index(0, 0, 0, 0, ROWS, COLS) == -1, "zero layers accepted");
 }
 
+static void testLayerArguments() {
+    expect(HT::targetLayer("2", 0, 3, false) == 2, "absolute layer selection failed");
+    expect(HT::targetLayer("+1", 1, 3, false) == 2, "relative forward selection failed");
+    expect(HT::targetLayer("-1", 1, 3, false) == 0, "relative backward selection failed");
+    expect(HT::targetLayer(" +1 ", 0, 3, false) == 1, "whitespace was not trimmed");
+    expect(HT::targetLayer("+1", 2, 3, true) == 0, "forward wrap failed");
+    expect(HT::targetLayer("-1", 0, 3, true) == 2, "backward wrap failed");
+    expect(HT::targetLayer("+1", 2, 3, false) == 3, "nonwrapping boundary wrapped");
+    expect(HT::targetLayer("-4", 0, 3, true) == 2, "multiple-layer wrap failed");
+    expect(HT::targetLayer("+2147483647", 2, 3, true) == 0, "relative sum overflowed");
+    expect(HT::targetLayer(std::to_string(std::numeric_limits<int>::min()), 0, 3, true) == 1,
+           "minimum integer wrap failed");
+    for (const auto* invalid :
+         {"", " ", "+", "-", "+-1", "++1", "abc", "1junk", "1 2", "2147483648", "-2147483649"})
+        expect(!HT::targetLayer(invalid, 0, 3, true), "invalid layer argument accepted");
+    expect(!HT::targetLayer("+1", 0, 0, true), "zero layers accepted");
+    expect(!HT::targetLayer("+1", 0, -1, true), "negative layers accepted");
+}
+
 int main() {
+    testLayerArguments();
     testPositiveCount();
     testPositiveDistance();
     testStaleCloseCallback();

@@ -1,19 +1,15 @@
 #include "grid.hpp"
 
 #include <algorithm>
-#include <unordered_set>
-
 #include <hyprland/src/Compositor.hpp>
+#include <hyprland/src/animation/AnimationManager.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
+#include <hyprland/src/config/shared/animation/AnimationTree.hpp>
+#include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
-#include <hyprland/src/animation/AnimationManager.hpp>
-#include <hyprland/src/animation/WorkspaceAnimationController.hpp>
-#include <hyprland/src/config/shared/animation/AnimationTree.hpp>
-#include <hyprland/src/managers/input/InputManager.hpp>
-#include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
-#include <hyprland/src/layout/LayoutManager.hpp>
+#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/BorderPassElement.hpp>
@@ -21,40 +17,45 @@
 #include <hyprland/src/state/WorkspaceState.hpp>
 #include <hyprutils/math/Vector2D.hpp>
 #include <hyprutils/utils/ScopeGuard.hpp>
+#include <unordered_set>
 
 #include "../config.hpp"
 #include "../globals.hpp"
 #include "../overview.hpp"
 #include "../render.hpp"
+#include "../selection_outline.hpp"
 #include "../types.hpp"
-#include "src/layout/target/Target.hpp"
+#include "geometry.hpp"
 
 using Hyprutils::Utils::CScopeGuard;
 
+static SP<Hyprutils::Animation::SAnimationPropertyConfig> gridAnimationConfig() {
+    const auto enabled = HTConfig::gridAnimationEnabled();
+    if (enabled < 0)
+        return Config::animationTree()->getAnimationPropertyConfig("workspaces");
+
+    static auto config      = makeShared<Hyprutils::Animation::SAnimationPropertyConfig>();
+    config->overridden      = true;
+    config->internalEnabled = enabled != 0;
+    config->internalSpeed   = std::max(0.1f, HTConfig::gridAnimationSpeed());
+    config->internalBezier  = HTConfig::gridAnimationBezier();
+    config->internalStyle   = "";
+    config->pValues         = config;
+    return config;
+}
+
 HTLayoutGrid::HTLayoutGrid(VIEWID new_view_id) : HTLayoutBase(new_view_id) {
-    auto& anim_tree = Config::animationTree();
-    Animation::mgr()->createAnimation(
-        {0, 0}, offset, anim_tree->getAnimationPropertyConfig("workspaces"), AVARDAMAGE_NONE);
-    // The temporary weak reference cannot release the animation's live unique owner.
-    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
-    Animation::mgr()->createAnimation(
-        1.f, scale, anim_tree->getAnimationPropertyConfig("workspaces"), AVARDAMAGE_NONE);
+    const auto animation_config = gridAnimationConfig();
+    Animation::mgr()->createAnimation({0, 0}, offset, animation_config, AVARDAMAGE_NONE);
+    Animation::mgr()->createAnimation(1.f, scale, animation_config, AVARDAMAGE_NONE);
 
     refresh_workspace_cache();
     init_position();
 }
 
-// Bit layout: [layer:24][y:20][x:20]. Used purely as an unordered_map key;
-// dimensions are bounded by HT::MAX_GRID_DIMENSION.
-long long HTLayoutGrid::pack_slot(int layer, int x, int y) {
-    return ((long long)layer << 40) | ((long long)(uint32_t)y << 20) | (long long)(uint32_t)x;
-}
-
 WORKSPACEID HTLayoutGrid::slot_workspace(int layer, int x, int y) {
-    const auto it = slot_ws_cache.find(pack_slot(layer, x, y));
-    if (it == slot_ws_cache.end())
-        return WORKSPACE_INVALID;
-    return it->second;
+    const int index = shape.index({layer, x, y});
+    return index < 0 ? WORKSPACE_INVALID : slot_ws_cache[index];
 }
 
 void HTLayoutGrid::refresh_workspace_cache(
@@ -63,156 +64,39 @@ void HTLayoutGrid::refresh_workspace_cache(
     if (monitor == nullptr)
         return;
 
-    const int  ROWS   = HTConfig::positiveGridRows();
-    const int  COLS   = HTConfig::positiveGridCols();
-    const int  LAYERS = HTConfig::positiveGridLayers();
+    const int        ROWS   = HTConfig::positiveGridRows();
+    const int        COLS   = HTConfig::positiveGridCols();
+    const int        LAYERS = HTConfig::positiveGridLayers();
 
-    const auto prior = ws_slot_cache;
+    HTGridWorkspaces workspaces;
+    workspaces.unavailable = extra_off_limits;
+    const auto& rules      = Config::workspaceRuleMgr();
+    for (const auto& rule : rules->getAllWorkspaceRules()) {
+        const auto id = HT::rule_workspace_id(*rule);
+        if (id <= 0)
+            continue;
+        const auto bound = rules->getBoundMonitorForWS(std::to_string(id));
+        workspaces.add_rule(id, bound ? std::optional(bound->m_id) : std::nullopt, view_id);
+    }
+    for (const auto& workspace : State::workspaceState()->workspacesCopy()) {
+        const auto id = HT::workspace_id(workspace);
+        if (id <= 0)
+            continue;
+        if (workspace->m_monitor != monitor)
+            workspaces.unavailable.insert(id);
+        else if (!extra_off_limits.contains(id))
+            workspaces.local.push_back(id);
+    }
 
+    shape         = {COLS, ROWS, LAYERS};
+    slot_ws_cache = workspaces.arrange(shape, ws_slot_cache);
     ws_slot_cache.clear();
-    slot_ws_cache.clear();
-
-    std::vector<HTGridSlot> slots;
-    slots.reserve((size_t)LAYERS * ROWS * COLS);
-    for (int l = 0; l < LAYERS; l++)
-        for (int y = 0; y < ROWS; y++)
-            for (int x = 0; x < COLS; x++)
-                slots.push_back(HTGridSlot{l, x, y});
-
-    std::vector<bool> taken(slots.size(), false);
-
-    auto              place = [&](WORKSPACEID id, size_t slot_idx) {
-        const HTGridSlot& s                         = slots[slot_idx];
-        ws_slot_cache[id]                           = s;
-        slot_ws_cache[pack_slot(s.layer, s.x, s.y)] = id;
-        taken[slot_idx]                             = true;
-    };
-
-    auto find_slot_index = [&](const HTGridSlot& s) -> long long {
-        return HT::grid_slot_index(s.layer, s.x, s.y, LAYERS, ROWS, COLS);
-    };
-
-    auto next_free_slot = [&](size_t& cursor) -> long long {
-        while (cursor < slots.size() && taken[cursor])
-            cursor++;
-        if (cursor >= slots.size())
-            return -1;
-        return (long long)cursor;
-    };
-
-    auto place_with_prior = [&](WORKSPACEID id, size_t& cursor) -> bool {
-        if (ws_slot_cache.count(id))
-            return false;
-        const auto pit = prior.find(id);
-        if (pit != prior.end()) {
-            const long long idx = find_slot_index(pit->second);
-            if (idx >= 0 && !taken[(size_t)idx]) {
-                place(id, (size_t)idx);
-                return true;
-            }
-        }
-        const long long idx = next_free_slot(cursor);
-        if (idx < 0)
-            return false;
-        place(id, (size_t)idx);
-        return true;
-    };
-
-    // No two grids may map the same WORKSPACEID, else dragging into a slot
-    // could silently switch monitors. extra_off_limits carries IDs already
-    // claimed by sibling views in this refresh.
-    std::unordered_set<WORKSPACEID> off_limits = extra_off_limits;
-    const auto&                     ws_manager = Config::workspaceRuleMgr();
-    const auto&                     all_rules  = ws_manager->getAllWorkspaceRules();
-    for (const auto& rule : all_rules) {
-        if (const WORKSPACEID id = HT::rule_workspace_id(*rule); id != WORKSPACE_INVALID)
-            off_limits.insert(id);
+    ws_slot_cache.reserve(slot_ws_cache.size());
+    for (int i = 0; i < static_cast<int>(slot_ws_cache.size()); ++i) {
+        const HTGridSlot slot{i / (ROWS * COLS), i % COLS, (i / COLS) % ROWS};
+        ws_slot_cache.emplace(slot_ws_cache[i], slot);
     }
-    for (const auto& w : State::workspaceState()->workspaces()) {
-        if (w == nullptr)
-            continue;
-        if (w->monitorID() != view_id)
-            off_limits.insert(HT::workspace_id(w.lock()));
-    }
-
-    size_t cursor = 0;
-
-    // Sort by workspaceId so slot assignment doesn't depend on config-line order.
-    std::vector<SP<Config::CWorkspaceRule>> rules_sorted;
-    rules_sorted.reserve(all_rules.size());
-    for (const auto& r : all_rules)
-        rules_sorted.push_back(r);
-    std::sort(rules_sorted.begin(), rules_sorted.end(),
-              [](const SP<Config::CWorkspaceRule>& a, const SP<Config::CWorkspaceRule>& b) {
-                  return HT::rule_workspace_id(*a) < HT::rule_workspace_id(*b);
-              });
-
-    for (const SP<Config::CWorkspaceRule>& rule : rules_sorted) {
-        const WORKSPACEID rule_id = HT::rule_workspace_id(*rule);
-        if (rule_id == WORKSPACE_INVALID)
-            continue;
-        if (extra_off_limits.count(rule_id))
-            continue;
-        const auto bound =
-            Config::workspaceRuleMgr()->getBoundMonitorForWS(rule->m_workspaceString);
-        if (bound == nullptr || bound->m_id != view_id)
-            continue;
-        place_with_prior(rule_id, cursor);
-    }
-
-    // Sort by workspace id so slot assignment is independent of Hyprland's internal
-    // m_workspaces vector order.
-    std::vector<PHLWORKSPACE> on_monitor;
-    for (const auto& w : State::workspaceState()->workspacesCopy()) {
-        if (w == nullptr)
-            continue;
-        if (w->monitorID() != view_id)
-            continue;
-        if (HT::workspace_id(w) == WORKSPACE_INVALID)
-            continue;
-        if (extra_off_limits.count(HT::workspace_id(w)))
-            continue;
-        on_monitor.push_back(w);
-    }
-    std::sort(on_monitor.begin(), on_monitor.end(),
-              [](const PHLWORKSPACE& a, const PHLWORKSPACE& b) {
-                  return HT::workspace_id(a) < HT::workspace_id(b);
-              });
-    // Settle workspaces that still have a free prior slot before assigning
-    // anyone via the cursor — otherwise a migrated workspace with no prior
-    // here would steal slot 0 and displace this monitor's resident at (0,0).
-    std::vector<PHLWORKSPACE> needs_cursor;
-    for (const auto& w : on_monitor) {
-        const auto pit = prior.find(HT::workspace_id(w));
-        if (pit != prior.end()) {
-            const long long idx = find_slot_index(pit->second);
-            if (idx >= 0 && !taken[(size_t)idx]) {
-                place(HT::workspace_id(w), (size_t)idx);
-                continue;
-            }
-        }
-        needs_cursor.push_back(w);
-    }
-    for (const auto& w : needs_cursor)
-        place_with_prior(HT::workspace_id(w), cursor);
-
-    WORKSPACEID synth_candidate = 1;
-    auto        next_synth      = [&]() -> WORKSPACEID {
-        while (true) {
-            if (off_limits.count(synth_candidate) || ws_slot_cache.count(synth_candidate)) {
-                synth_candidate++;
-                continue;
-            }
-            return synth_candidate++;
-        }
-    };
-
-    for (size_t i = 0; i < slots.size(); i++) {
-        if (taken[i])
-            continue;
-        const WORKSPACEID id = next_synth();
-        place(id, i);
-    }
+    layer = std::clamp(layer, 0, LAYERS - 1);
 }
 
 std::string HTLayoutGrid::layout_name() {
@@ -221,8 +105,6 @@ std::string HTLayoutGrid::layout_name() {
 
 WORKSPACEID HTLayoutGrid::get_ws_id_in_direction(int x, int y, std::string& direction) {
     const int LOOP = HTConfig::gridLoop();
-    const int ROWS = HTConfig::positiveGridRows();
-    const int COLS = HTConfig::positiveGridCols();
 
     if (direction == "up") {
         y--;
@@ -236,11 +118,11 @@ WORKSPACEID HTLayoutGrid::get_ws_id_in_direction(int x, int y, std::string& dire
         return WORKSPACE_INVALID;
     }
 
-    if (LOOP) {
-        x = (x + COLS) % COLS;
-        y = (y + ROWS) % ROWS;
+    if (LOOP && shape.cols > 0 && shape.rows > 0) {
+        x = (x + shape.cols) % shape.cols;
+        y = (y + shape.rows) % shape.rows;
     }
-    return get_ws_id_from_xy(x, y);
+    return slot_workspace(layer, x, y);
 }
 
 void HTLayoutGrid::on_move_swipe(Vector2D delta) {
@@ -248,12 +130,13 @@ void HTLayoutGrid::on_move_swipe(Vector2D delta) {
     if (monitor == nullptr)
         return;
 
-    const float        MOVE_DISTANCE = HTConfig::positiveMoveDistance();
-    const SGridMetrics metrics       = compute_grid_metrics(monitor, HT_VIEW_CLOSED);
-    const CBox         min_ws        = metrics.box_for(0, 0);
-    const CBox         max_ws        = metrics.box_for(metrics.cols - 1, metrics.rows - 1);
+    const float    MOVE_DISTANCE = HTConfig::positiveMoveDistance();
+    const auto     metrics       = compute_grid_metrics(monitor, HT_VIEW_CLOSED);
+    const CBox     min_ws        = metrics.box_for(0, 0);
+    const CBox     max_ws        = metrics.box_for(shape.cols - 1, shape.rows - 1);
 
-    Vector2D           new_offset = offset->value() + delta / MOVE_DISTANCE * max_ws.w;
+    const Vector2D move_delta = HTGeometry::swipe_delta(delta, MOVE_DISTANCE, max_ws.size());
+    Vector2D       new_offset = offset->value() + move_delta;
     new_offset = new_offset.clamp(Vector2D{-max_ws.x, -max_ws.y}, Vector2D{-min_ws.x, -min_ws.y});
 
     offset->resetAllCallbacks();
@@ -283,22 +166,19 @@ void HTLayoutGrid::close_open_lerp(float perc) {
     if (monitor == nullptr)
         return;
 
-    double open_scale =
-        calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x; // 1 / ROWS
-    Vector2D open_pos = {0, 0};
-
     build_overview_layout(HT_VIEW_CLOSED);
-    const PHLWORKSPACE active_workspace = monitor->m_activeWorkspace;
-    if (active_workspace == nullptr)
+    const auto it = overview_layout.find(HT::workspace_id(monitor->m_activeWorkspace));
+    if (it == overview_layout.end() || it->second.box.empty())
         return;
-    const auto active_layout = overview_layout.find(HT::workspace_id(active_workspace));
-    if (active_layout == overview_layout.end())
-        return;
-    double   close_scale = 1.;
-    Vector2D close_pos   = -active_layout->second.box.pos();
 
-    double   new_scale = std::lerp(close_scale, open_scale, perc);
-    Vector2D new_pos   = Vector2D{std::lerp(close_pos.x, open_pos.x, perc),
+    const double open_scale =
+        calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x;
+    const Vector2D open_pos    = {0, 0};
+    const double   close_scale = 1.;
+    const Vector2D close_pos   = -it->second.box.pos();
+
+    double         new_scale = std::lerp(close_scale, open_scale, perc);
+    Vector2D       new_pos   = Vector2D{std::lerp(close_pos.x, open_pos.x, perc),
                                 std::lerp(close_pos.y, open_pos.y, perc)};
 
     scale->resetAllCallbacks();
@@ -307,40 +187,65 @@ void HTLayoutGrid::close_open_lerp(float perc) {
     offset->setValueAndWarp(new_pos);
 }
 
+void HTLayoutGrid::configure_animation() {
+    const auto config = gridAnimationConfig();
+    scale->setConfig(config);
+    offset->setConfig(config);
+
+    // Neither AVARDAMAGE_NONE variable has a compositor-owned damage target.
+    const auto schedule = [weak = PHLMONITORREF(get_monitor())](auto) {
+        if (const auto monitor = weak.lock()) {
+            g_pHyprRenderer->damageMonitor(monitor);
+            monitor->scheduleFrame();
+        }
+    };
+    offset->setUpdateCallback(schedule);
+    scale->setUpdateCallback(schedule);
+}
+
 void HTLayoutGrid::on_show(CallbackFun on_complete) {
+    layer_scroll = {};
     CScopeGuard      x([this, &on_complete] {
-        if (on_complete != nullptr)
+        if (!on_complete)
+            return;
+        if (offset->isBeingAnimated())
             offset->setCallbackOnEnd(on_complete);
+        else
+            scale->setCallbackOnEnd(on_complete);
     });
 
     const PHLMONITOR monitor = get_monitor();
     if (monitor == nullptr)
         return;
 
-    *scale = calculate_ws_box(0, 0, HT_VIEW_OPENED).w / monitor->m_transformedSize.x; // 1 / ROWS
+    configure_animation();
+    const auto tile = calculate_ws_box(0, 0, HT_VIEW_OPENED);
+    if (tile.empty())
+        return;
+    *scale = tile.w / monitor->m_transformedSize.x;
     // Offset for the whole grid of workspaces
     *offset = {0, 0};
 }
 
 void HTLayoutGrid::on_hide(CallbackFun on_complete) {
     CScopeGuard      x([this, &on_complete] {
-        if (on_complete != nullptr)
+        if (!on_complete)
+            return;
+        if (offset->isBeingAnimated())
             offset->setCallbackOnEnd(on_complete);
+        else
+            scale->setCallbackOnEnd(on_complete);
     });
 
     const PHLMONITOR monitor = get_monitor();
     if (monitor == nullptr)
         return;
 
+    configure_animation();
     build_overview_layout(HT_VIEW_CLOSED);
-    *scale = 1.;
-    // End workspace to end up on; without a slot, settle where the overview already is.
-    const PHLWORKSPACE active_workspace = monitor->m_activeWorkspace;
-    const auto         active_layout    = active_workspace == nullptr ?
-                   overview_layout.end() :
-                   overview_layout.find(HT::workspace_id(active_workspace));
-    *offset =
-        active_layout == overview_layout.end() ? offset->goal() : -active_layout->second.box.pos();
+    const auto it = overview_layout.find(HT::workspace_id(monitor->m_activeWorkspace));
+    *scale        = 1.;
+    *offset       = it == overview_layout.end() ? Vector2D{} : -it->second.box.pos();
 }
 
 void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun on_complete) {
@@ -354,42 +259,24 @@ void HTLayoutGrid::on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun o
         return;
 
     // prevent the thing from animating
-    for (const WORKSPACEID id : {old_id, new_id}) {
-        if (const PHLWORKSPACE workspace = HT::find_workspace(id))
-            workspace->m_renderOffset->warp();
-    }
+    if (const auto old_ws = HT::workspace_for_monitor(old_id, get_monitor()))
+        old_ws->m_renderOffset->warp();
+    if (const auto new_ws = HT::workspace_for_monitor(new_id, get_monitor()))
+        new_ws->m_renderOffset->warp();
 
+    configure_animation();
     build_overview_layout(HT_VIEW_CLOSED);
-    const auto target_layout = overview_layout.find(new_id);
-    if (target_layout == overview_layout.end())
+    const auto it = overview_layout.find(new_id);
+    if (it == overview_layout.end())
         return;
-    *scale = 1.;
-    // Target workspace to animate to
-    *offset = -target_layout->second.box.pos();
+    *scale  = 1.;
+    *offset = -it->second.box.pos();
 }
 
-bool HTLayoutGrid::should_render_window(PHLWINDOW window) {
-    bool             ori_result = HTLayoutBase::should_render_window(window);
-
-    const PHLMONITOR monitor = get_monitor();
-    if (window == nullptr || monitor == nullptr)
-        return ori_result;
-
-    const SP<Layout::ITarget> target = g_layoutManager->dragController()->target();
-    if (target != nullptr && window == target->window())
-        return false;
-
-    PHLWORKSPACE workspace = window->m_workspace;
-    if (workspace == nullptr)
-        return false;
-
-    CBox window_box = get_global_window_box(window, HT::workspace_id(window->m_workspace));
-    if (window_box.empty())
-        return false;
-    if (window_box.intersection(monitor->logicalBox()).empty())
-        return false;
-
-    return ori_result;
+int HTLayoutGrid::scroll_step(double delta) {
+    if (!HTConfig::gridScrollLayers() || HTConfig::positiveGridLayers() <= 1)
+        return 0;
+    return layer_scroll.step(delta);
 }
 
 float HTLayoutGrid::drag_window_scale() {
@@ -421,57 +308,21 @@ void HTLayoutGrid::init_position() {
     scale->setValueAndWarp(1.f);
 }
 
-HTLayoutGrid::SGridMetrics HTLayoutGrid::compute_grid_metrics(const PHLMONITOR& monitor,
-                                                              HTViewStage       stage) const {
-    SGridMetrics m;
-    if (monitor == nullptr)
-        return m;
+HTGeometry::GridMetrics HTLayoutGrid::compute_grid_metrics(PHLMONITOR  monitor,
+                                                           HTViewStage stage) const {
+    if (!monitor || monitor->m_transformedSize.x < 1 || monitor->m_transformedSize.y < 1)
+        return {};
 
-    m.rows = HTConfig::positiveGridRows();
-    m.cols = HTConfig::positiveGridCols();
-
-    // Monitor may not have its final size yet during connect/reconnect
-    if (monitor->m_transformedSize.x < 1 || monitor->m_transformedSize.y < 1)
-        return m;
-
-    const bool  gaps_use_aspect_ratio = HTConfig::gridGapsUseAspectRatio() != 0;
-    const float gap_size              = HTConfig::gapSize() * monitor->m_scale;
-    m.gaps                            = {
-        gap_size,
-        gaps_use_aspect_ratio ?
-                                       gap_size * monitor->m_transformedSize.y / monitor->m_transformedSize.x :
-                                       gap_size,
-    };
-
-    if (gap_size > std::min(monitor->m_transformedSize.x, monitor->m_transformedSize.y) ||
-        gap_size < 0)
-        return m;
-
-    double       render_x   = (monitor->m_transformedSize.x - m.gaps.x * (m.cols + 1)) / m.cols;
-    double       render_y   = (monitor->m_transformedSize.y - m.gaps.y * (m.rows + 1)) / m.rows;
-    const double mon_aspect = monitor->m_transformedSize.x / monitor->m_transformedSize.y;
-
-    // make correct aspect ratio
-    if (render_y * mon_aspect > render_x) {
-        m.start_offset.y = (render_y - render_x / mon_aspect) * m.rows / 2.f;
-    } else if (render_x / mon_aspect > render_y) {
-        m.start_offset.x = (render_x - render_y * mon_aspect) * m.cols / 2.f;
-        render_x         = render_y * mon_aspect;
+    auto metrics = HTGeometry::GridMetrics::opened(
+        monitor->m_transformedSize, shape.cols, shape.rows, HTConfig::gapSize() * monitor->m_scale,
+        HTConfig::gridGapsUseAspectRatio());
+    if (stage == HT_VIEW_CLOSED)
+        metrics.tile = monitor->m_transformedSize;
+    else if (stage == HT_VIEW_ANIMATING) {
+        metrics.origin += offset->value();
+        metrics.tile = monitor->m_transformedSize * scale->value();
     }
-
-    float use_scale = scale->value();
-    m.use_offset    = offset->value();
-    if (stage == HT_VIEW_CLOSED) {
-        use_scale    = 1;
-        m.use_offset = Vector2D{0, 0};
-    } else if (stage == HT_VIEW_OPENED) {
-        use_scale    = render_x / monitor->m_transformedSize.x;
-        m.use_offset = Vector2D{0, 0};
-    }
-
-    m.ws_sz = monitor->m_transformedSize * use_scale;
-    m.valid = true;
-    return m;
+    return metrics;
 }
 
 CBox HTLayoutGrid::calculate_ws_box(int x, int y, HTViewStage stage) {
@@ -479,20 +330,21 @@ CBox HTLayoutGrid::calculate_ws_box(int x, int y, HTViewStage stage) {
 }
 
 void HTLayoutGrid::build_overview_layout(HTViewStage stage) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
+    const auto metrics = compute_grid_metrics(get_monitor(), stage);
+    overview_layout.clear();
+    if (metrics.tile.x <= 0 || metrics.tile.y <= 0)
         return;
 
-    const SGridMetrics metrics = compute_grid_metrics(monitor, stage);
-
-    overview_layout.clear();
-    for (int y = 0; y < metrics.rows; y++) {
-        for (int x = 0; x < metrics.cols; x++) {
+    overview_layout.reserve(shape.rows * shape.cols);
+    for (int y = 0; y < shape.rows; y++) {
+        for (int x = 0; x < shape.cols; x++) {
             const WORKSPACEID ws_id = slot_workspace(layer, x, y);
             if (ws_id == WORKSPACE_INVALID)
                 continue;
             CBox ws_box = metrics.box_for(x, y);
-            ws_box.round();
+            // renderWorkspace checks the tile's aspect ratio before applying its scale.
+            ws_box.x               = std::round(ws_box.x);
+            ws_box.y               = std::round(ws_box.y);
             overview_layout[ws_id] = HTWorkspace{x, y, ws_box};
         }
     }
@@ -532,22 +384,15 @@ void HTLayoutGrid::render(CRenderContext& ctx) {
 
     build_overview_layout(HT_VIEW_ANIMATING);
 
-    // Hyprland only fully renders the active workspace, so render_workspace_at_box
-    // swaps each tile's workspace in as it renders; capture the real active one to
-    // restore at the end and to pick out the active-border color.
-    const PHLWORKSPACE start_workspace = monitor->m_activeWorkspace;
-    if (start_workspace == nullptr)
+    const auto start_workspace = monitor->m_activeWorkspace;
+    if (!start_workspace)
         return;
-    Animation::Workspace::startAnimation(start_workspace, Animation::Workspace::ANIMATION_TYPE_OUT,
-                                         false, true);
-    start_workspace->setVisible(false);
 
-    CBox       global_mon_box = {monitor->m_position, monitor->m_transformedSize};
-    const auto tile_visible   = [&](const CBox& box) {
+    const auto active_id    = HT::workspace_id(start_workspace);
+    const auto tile_visible = [&](const CBox& box) {
         if (box.width < 0.01 || box.height < 0.01)
             return false;
-        CBox global_box = {box.pos() + monitor->m_position, box.size()};
-        return !global_box.expand(BORDERSIZE).intersection(global_mon_box).empty();
+        return !CBox{box}.expand(BORDERSIZE).intersection(monitor_box).empty();
     };
 
     // Borders first, so window contents render on top of them. Workspace contents now
@@ -558,7 +403,7 @@ void HTLayoutGrid::render(CRenderContext& ctx) {
             continue;
         CBorderPassElement::SBorderData bdata;
         bdata.box        = ws_layout.box;
-        bdata.grad1      = HT::workspace_id(start_workspace) == ws_id ? *ACTIVECOL : *INACTIVECOL;
+        bdata.grad1      = active_id == ws_id ? *ACTIVECOL : *INACTIVECOL;
         bdata.borderSize = BORDERSIZE;
         IHyprRenderer::addPassElement(ctx, makeUnique<CBorderPassElement>(bdata));
     }
@@ -568,37 +413,52 @@ void HTLayoutGrid::render(CRenderContext& ctx) {
     // the active workspace last so its windows (e.g. one just dropped) stay on top of
     // the neighbouring tiles.
     for (const auto& [ws_id, ws_layout] : overview_layout) {
-        if (!tile_visible(ws_layout.box) || ws_id == HT::workspace_id(start_workspace))
+        if (!tile_visible(ws_layout.box) || ws_id == active_id)
             continue;
         render_workspace_at_box(ctx, monitor, HT::find_workspace(ws_id), time, ws_layout.box);
     }
-    if (const auto it = overview_layout.find(HT::workspace_id(start_workspace));
+    if (const auto it = overview_layout.find(active_id);
         it != overview_layout.end() && tile_visible(it->second.box))
         render_workspace_at_box(ctx, monitor, start_workspace, time, it->second.box);
 
-    monitor->m_activeWorkspace = start_workspace;
-    Animation::Workspace::startAnimation(start_workspace, Animation::Workspace::ANIMATION_TYPE_IN,
-                                         false, true);
-    start_workspace->setVisible(true);
+    if (par_view->active && !par_view->closing && HTConfig::gridSelectionOutline()) {
+        if (const auto it = overview_layout.find(active_id);
+            it != overview_layout.end() && tile_visible(it->second.box)) {
+            static auto PGAPS  = CConfigValue<Config::IComplexConfigValue>("general:gaps_out");
+            static auto PROUND = CConfigValue<Config::INTEGER>("decoration:rounding");
+            const auto* gaps   = static_cast<Config::CCssGapData*>(PGAPS.ptr());
+            const auto  rule   = Config::workspaceRuleMgr()->getWorkspaceRuleFor(start_workspace);
+            if (rule && rule->m_gapsOut)
+                gaps = &*rule->m_gapsOut;
+            const auto& reserved = monitor->m_reservedArea;
+            const CBox& tile     = it->second.box;
+            const auto  shape    = ht_selection_outline(
+                tile.x, tile.y, tile.width, tile.height, monitor->m_transformedSize.x,
+                monitor->m_scale,
+                HTSelectionInsets{
+                    static_cast<float>(reserved.left()), static_cast<float>(reserved.right()),
+                    static_cast<float>(reserved.top()), static_cast<float>(reserved.bottom())},
+                HTSelectionInsets{
+                    static_cast<float>(gaps->m_left), static_cast<float>(gaps->m_right),
+                    static_cast<float>(gaps->m_top), static_cast<float>(gaps->m_bottom)},
+                static_cast<float>(*PROUND),
+                Fullscreen::controller()->hasFullscreen(start_workspace));
+            if (shape) {
+                CBorderPassElement::SBorderData selector;
+                selector.box     = CBox{shape->x, shape->y, shape->width, shape->height};
+                selector.grad1   = *ACTIVECOL;
+                const auto color = HTConfig::gridSelectionColor();
+                if (color != 0)
+                    selector.grad1 =
+                        Config::CGradientValueData{CHyprColor{static_cast<uint64_t>(color)}};
+                selector.borderSize = shape->border;
+                selector.round      = shape->radius;
+                IHyprRenderer::addPassElement(ctx, makeUnique<CBorderPassElement>(selector));
+            }
+        }
+    }
 
     g_pHyprRenderer->damageMonitor(monitor);
 
-    // Dragged window rendered on top, following the cursor.
-    const PHTVIEW cursor_view = ht_manager->get_view_from_cursor();
-    if (cursor_view == nullptr)
-        return;
-    const SP<Layout::ITarget> target = g_layoutManager->dragController()->target();
-    if (target == nullptr)
-        return;
-    const PHLWINDOW dragged_window = target->window();
-    if (dragged_window == nullptr)
-        return;
-    const Vector2D mouse_coords = g_pInputManager->getMouseCoordsInternal();
-    const CBox     window_box   = dragged_window->getWindowMainSurfaceBox()
-                                .translate(-mouse_coords)
-                                .scale(ht_manager->drag_preview_scale(
-                                    dragged_window, cursor_view->layout->drag_window_scale()))
-                                .translate(mouse_coords);
-    if (!window_box.intersection(monitor->logicalBox()).empty())
-        render_window_at_box(ctx, dragged_window, monitor, time, window_box);
+    render_drag_preview(ctx, monitor, time);
 }

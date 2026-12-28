@@ -5,65 +5,46 @@
 #include <unordered_set>
 
 #include "../types.hpp"
+#include "geometry.hpp"
+#include "grid_slots.hpp"
+#include "layer_scroll.hpp"
 #include "layout_base.hpp"
-
-struct HTGridSlot {
-    int layer;
-    int x;
-    int y;
-};
 
 class HTLayoutGrid final : public HTLayoutBase {
   private:
+    HTLayerScroll        layer_scroll;
     PHLANIMVAR<float>    scale;
     PHLANIMVAR<Vector2D> offset;
 
     // Survives workspace destruction so a slot stays sticky for an empty ws.
     std::unordered_map<WORKSPACEID, HTGridSlot> ws_slot_cache;
-    std::unordered_map<long long, WORKSPACEID>  slot_ws_cache;
+    HTGridShape                                 shape;
+    std::vector<WORKSPACEID>                    slot_ws_cache;
 
-    static long long                            pack_slot(int layer, int x, int y);
-
-    struct SGridMetrics {
-        bool     valid = false;
-        int      rows  = 0;
-        int      cols  = 0;
-        Vector2D gaps;
-        Vector2D start_offset;
-        Vector2D use_offset;
-        Vector2D ws_sz;
-
-        CBox     box_for(int x, int y) const {
-            if (!valid)
-                return {};
-            return CBox{Vector2D{x, y} * (ws_sz + gaps) + gaps + use_offset + start_offset, ws_sz};
-        }
-    };
-
-    SGridMetrics compute_grid_metrics(const PHLMONITOR& monitor, HTViewStage stage) const;
+    HTGeometry::GridMetrics compute_grid_metrics(PHLMONITOR monitor, HTViewStage stage) const;
+    void                    configure_animation();
 
   public:
     HTLayoutGrid(VIEWID view_id);
-    virtual ~HTLayoutGrid() = default;
 
-    virtual std::string layout_name();
+    std::string layout_name() override;
 
-    virtual CBox        calculate_ws_box(int x, int y, HTViewStage stage);
+    CBox        calculate_ws_box(int x, int y, HTViewStage stage) override;
 
-    virtual void        close_open_lerp(float perc);
-    virtual void        on_show(CallbackFun on_complete);
-    virtual void        on_hide(CallbackFun on_complete);
-    virtual void        on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun on_complete);
-    virtual void        on_move_swipe(Vector2D delta);
-    virtual WORKSPACEID on_move_swipe_end();
+    void        close_open_lerp(float perc) override;
+    void        on_show(CallbackFun on_complete) override;
+    void        on_hide(CallbackFun on_complete) override;
+    void        on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun on_complete) override;
+    void        on_move_swipe(Vector2D delta) override;
+    WORKSPACEID on_move_swipe_end() override;
 
-    virtual WORKSPACEID get_ws_id_in_direction(int x, int y, std::string& direction);
+    WORKSPACEID get_ws_id_in_direction(int x, int y, std::string& direction) override;
 
-    virtual bool        should_render_window(PHLWINDOW window);
-    virtual float       drag_window_scale();
-    virtual void        init_position();
-    virtual void        build_overview_layout(HTViewStage stage);
-    virtual void        render(CRenderContext& ctx);
+    int         scroll_step(double delta);
+    float       drag_window_scale() override;
+    void        init_position() override;
+    void        build_overview_layout(HTViewStage stage) override;
+    void        render(Render::CRenderContext& ctx) override;
 
     void refresh_workspace_cache(const std::unordered_set<WORKSPACEID>& extra_off_limits = {});
     WORKSPACEID                                        slot_workspace(int layer, int x, int y);

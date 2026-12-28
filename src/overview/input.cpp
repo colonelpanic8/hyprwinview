@@ -15,8 +15,10 @@
 #undef private
 #undef protected
 
+#include <hyprland/src/managers/SessionLockManager.hpp>
 #include <xkbcommon/xkbcommon.h>
 
+#include "../workspace/module.hpp"
 #include "../settings.hpp"
 
 static_assert(Winview::MOD_SHIFT == static_cast<uint32_t>(Input::HL_MODIFIER_SHIFT) &&
@@ -88,7 +90,7 @@ static std::string printableTextForKey(xkb_state* state, xkb_keycode_t keycode, 
     return result;
 }
 
-static SP<IKeyboard> keyboardForKeyEvent(const IKeyboard::SKeyEvent& event) {
+SP<IKeyboard> keyboardForKeyEvent(const IKeyboard::SKeyEvent& event) {
     if (event.state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         for (const auto& keyboard : g_pInputManager->m_keyboards) {
             if (keyboard && keyboard->m_enabled && keyboard->getPressed(event.keycode))
@@ -155,12 +157,19 @@ bool CWindowOverview::handleKeyPress(const IKeyboard::SKeyEvent& event) {
     return true;
 }
 
-void handleWindowOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info) {
+void handleOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info) {
     bool consumed = false;
     if (event.state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         // A new press supersedes a consumed press whose release never arrived.
         g_consumedKeys.release(event.keycode);
-        consumed = g_pWindowOverview && g_pWindowOverview->handleKeyPress(event);
+        if (info.cancelled || g_pSessionLockManager->isSessionLocked())
+            return;
+        if (g_pWindowOverview)
+            consumed = g_pWindowOverview->handleKeyPress(event);
+        else if (handleWorkspaceKeyPress(event)) {
+            g_consumedKeys.press(event.keycode, Winview::EKeyAction::SWALLOW);
+            consumed = true;
+        }
     } else if (event.state == WL_KEYBOARD_KEY_STATE_RELEASED) {
         const auto PRESSED = g_consumedKeys.release(event.keycode);
         if (PRESSED == Winview::EKeyAction::DELETE_CHARACTER && g_pWindowOverview)
@@ -173,25 +182,27 @@ void handleWindowOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallback
         info.cancelled = true;
 }
 
-void handleWindowOverviewButton(const IPointer::SButtonEvent& event, Event::SCallbackInfo& info) {
-    if (event.state != WL_POINTER_BUTTON_STATE_PRESSED) {
-        if (g_consumedButtons.release(event.button))
+void handleOverviewButton(const IPointer::SButtonEvent& event, Event::SCallbackInfo& info) {
+    const bool PRESSED = event.state == WL_POINTER_BUTTON_STATE_PRESSED;
+    if (g_consumedButtons.release(event.button)) {
+        // A new press supersedes a lost release. Never commit the old drag in that case.
+        releaseWorkspaceButton(event.button, PRESSED || info.cancelled);
+        if (!PRESSED)
             info.cancelled = true;
-        return;
     }
+    if (!PRESSED || info.cancelled || g_pSessionLockManager->isSessionLocked())
+        return;
 
-    // A new press supersedes a consumed press whose release never arrived.
-    g_consumedButtons.release(event.button);
-    if (!g_pWindowOverview)
+    if (!g_pWindowOverview && !handleWorkspaceButtonPress(event.button))
         return;
 
     info.cancelled = true;
     g_consumedButtons.press(event.button);
-    g_pWindowOverview->selectAt(g_pInputManager->getMouseCoordsInternal());
+    if (g_pWindowOverview)
+        g_pWindowOverview->selectAt(g_pInputManager->getMouseCoordsInternal());
 }
 
-void resetWindowOverviewInput() {
-    g_keyOverrides.reset();
+void resetOverviewInput() {
     g_consumedKeys.clear();
     g_consumedButtons.clear();
 }

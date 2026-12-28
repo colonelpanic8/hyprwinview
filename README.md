@@ -9,17 +9,10 @@ on. The embedded workspace overview is derived from
 previews with grid and linear layouts. Keeping both modes in one binary gives
 the rendering hooks, input capture, and overview lifecycle a single owner.
 
-The current version provides:
-
-- continuously live-renders mapped windows into an overview grid, including
-  windows on inactive workspaces
-- sizes the grid from window count and monitor aspect ratio
-- focuses the hovered window
-- can bring the hovered window to the current workspace before focusing it
-- supports keyboard navigation while the overview is active
-- shows window title/class labels and supports type-to-filter narrowing
-- preserves Hyprtasking's live workspace overview, navigation, and drag-and-drop
-- prevents the window and workspace modes from owning rendering or input simultaneously
+- Live previews of windows on active and inactive workspaces
+- A grid sized for the number of windows and the monitor's aspect ratio
+- Window navigation, filtering by title and class, and moving a selection to the current workspace
+- A workspace grid or linear strip with keyboard jumps, gestures, and drag-and-drop
 
 ## Demo
 
@@ -83,20 +76,45 @@ so the `hyprtasking:*` and `hyprwinview:*` dispatchers only work on Hyprland
 
 ## Workspace Overview
 
-Existing Hyprtasking bindings continue to work:
+Load only `libhyprwinview.so`. Keep existing `hl.plugin.hyprtasking` bindings
+and settings. You can bind workspace navigation and window search independently.
+For example, use `Super+grave` for workspaces and `Super+Tab` for windows.
 
 ```lua
-hl.bind("SUPER + Tab", function() hl.plugin.hyprtasking.toggle("cursor") end)
+hl.bind("SUPER + grave", function() hl.plugin.hyprtasking.toggle("cursor") end)
 hl.bind("SUPER + Left", function() hl.plugin.hyprtasking.move("left") end)
 hl.bind("SUPER + Right", function() hl.plugin.hyprtasking.move("right") end)
 ```
 
-The workspace mode retains Hyprtasking's `grid` and `linear` layouts and its
-configuration under `plugin.hyprtasking`. Opening one overview mode immediately
-releases the other mode, so live workspace rendering cannot modify window-mode
-render passes.
+By default, left-drag a window to move it and right-click a workspace to enter it.
+Use `Escape` to cancel a drag. Opening either overview closes the other immediately.
+A key or button held through a switch stays paired with its original press.
 
-Example bindings:
+The following example enables left-click selection, jump labels, a selection
+outline, and wheel navigation between two grid layers. Leave out the settings
+you want to keep at their defaults.
+
+```lua
+if hl.plugin and hl.plugin.hyprtasking then
+    hl.config({
+        plugin = {
+            hyprtasking = {
+                click_drag_enabled = true,
+                jump = { enabled = true },
+                grid = { layers = 2, scroll_layers = true, selection_outline = true },
+            },
+        },
+    })
+end
+```
+
+For a horizontal strip, set `layout = "linear"` and `linear = { auto_fit = true }`
+inside `hyprtasking`. To use only the window overview, omit workspace bindings and
+set `gestures = { enabled = false }`. See the
+[workspace commands and settings](src/workspace/README.md) for multi-monitor
+controls, gestures, and animation options.
+
+## Window Overview
 
 ```lua
 hl.bind("SUPER + Tab", function() hl.plugin.hyprwinview.overview("toggle") end)

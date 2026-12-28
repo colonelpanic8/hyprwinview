@@ -7,8 +7,6 @@
 #include <hyprland/src/desktop/view/View.hpp>
 #include <hyprutils/math/Box.hpp>
 
-#include <optional>
-
 #include "../globals.hpp"
 #include "manager.hpp"
 
@@ -21,16 +19,6 @@ inline CFunctionHook* should_render_window_hook = nullptr;
 inline CFunctionHook* is_solitary_blocked_hook  = nullptr;
 typedef uint32_t (*origIsSolitaryBlocked)(void*, bool);
 inline void* render_window = nullptr;
-
-// Set by explicit pass elements around scaled overview content.  The render hooks run
-// much later than the code which builds the render pass, so checking whether an overview
-// is merely open is too broad: native workspace animations may also use renderModif in
-// the same pass.  This marker keeps the fixes below scoped to content owned by us.
-inline bool                       overview_scaled_render = false;
-inline std::optional<CBox>        overview_scaled_clip;
-inline float                      overview_scaled_alpha = 1.F;
-
-inline std::unique_ptr<HTManager> ht_manager;
 
 template <typename... Args>
 inline void fail_exit(const std::format_string<Args...>& fmt, Args... args) {

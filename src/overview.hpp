@@ -127,8 +127,7 @@ class CWindowOverview {
     CHyprSignalListener                   touchDownHook;
     std::vector<CHyprSignalListener>      windowChangeHooks;
 
-    friend void                           handleWindowOverviewKey(const IKeyboard::SKeyEvent& event,
-                                                                  Event::SCallbackInfo&       info);
+    friend void handleOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info);
 };
 
 inline std::unique_ptr<CWindowOverview> g_pWindowOverview;
@@ -137,8 +136,9 @@ bool                                    windowOverviewActive();
 void                                    closeWindowOverviewImmediately();
 
 // Plugin-lifetime input routing; consumed releases are still swallowed after the overview closes.
-void handleWindowOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info);
-void handleWindowOverviewButton(const IPointer::SButtonEvent& event, Event::SCallbackInfo& info);
-void resetWindowOverviewInput();
+SP<IKeyboard> keyboardForKeyEvent(const IKeyboard::SKeyEvent& event);
+void          handleOverviewKey(const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info);
+void          handleOverviewButton(const IPointer::SButtonEvent& event, Event::SCallbackInfo& info);
+void          resetOverviewInput();
 
 #endif

@@ -10,24 +10,31 @@
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/ClearPassElement.hpp>
+#include <hyprland/src/state/WorkspaceState.hpp>
 #include <hyprland/src/render/pass/RectPassElement.hpp>
 #include <hyprland/src/render/pass/TexPassElement.hpp>
-#include <hyprland/src/state/WorkspaceState.hpp>
 #undef private
+
+#include <hyprland/src/animation/AnimationManager.hpp>
+#include <hyprland/src/config/shared/animation/AnimationTree.hpp>
+#include <hyprland/src/output/Monitor.hpp>
 
 #include "../config.hpp"
 #include "../globals.hpp"
 #include "../pass/pass_element.hpp"
 #include "../types.hpp"
+#include "geometry.hpp"
 #include "layout_base.hpp"
 
 HTLayoutBase::HTLayoutBase(VIEWID new_view_id) : view_id(new_view_id) {
-    ;
+    const auto config = Config::animationTree()->getAnimationPropertyConfig("workspaces");
+    Animation::mgr()->createAnimation(Vector2D{}, preview_offset, config, AVARDAMAGE_NONE);
+    // createAnimation retains the unique owner while the temporary weak reference expires.
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
+    Animation::mgr()->createAnimation(1.f, preview_alpha, config, AVARDAMAGE_NONE);
 }
 
-void HTLayoutBase::on_move_swipe(Vector2D) {
-    ;
-}
+void        HTLayoutBase::on_move_swipe(Vector2D) {}
 
 WORKSPACEID HTLayoutBase::on_move_swipe_end() {
     return WORKSPACE_INVALID;
@@ -56,38 +63,48 @@ bool HTLayoutBase::should_manage_mouse() {
     return true;
 }
 
-bool HTLayoutBase::should_render_window(PHLWINDOW window) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr || window == nullptr)
-        return false;
-
-    return ((should_render_window_t)(should_render_window_hook->m_original))(g_pHyprRenderer.get(),
-                                                                             window, monitor);
-}
-
-float HTLayoutBase::drag_window_scale() {
-    return 1.f;
-}
-
-void HTLayoutBase::init_position() {
-    ;
-}
-
-void HTLayoutBase::build_overview_layout(HTViewStage) {
-    ;
-}
-
 void HTLayoutBase::render(CRenderContext& ctx) {
+    // Keep the overview out of the monitor's precomputed background-blur cache.
+    //
+    // Hyprland queues the precompute-blur pass from inside renderWorkspace
+    // (`if (preBlurQueued(pMonitor)) m_renderPass.add(CPreBlurElement)`), and
+    // preBlurForCurrentMonitor() blurs whatever the main framebuffer holds at that
+    // point. render_workspace_at_box() calls the original renderWorkspace once per
+    // tile, so left alone the cache ends up holding a blurred snapshot of the tiled
+    // grid -- which every surface using decoration:blur:xray (or new_optimizations)
+    // then samples, long after the overview is gone.
+    //
+    // Suppressing the queue for the duration of the overview render leaves the cache
+    // holding the real desktop, so there is nothing to repair on close. If the cache
+    // was already due for a refresh, the flag is restored in post_render() and
+    // Hyprland recomputes it on an ordinary frame, through its normal preRender()
+    // path -- forcing the recompute ourselves instead risks hitting
+    // blurMainFramebuffer()'s "null fb texture (introspection off?!)" path, which
+    // clears the cache to black for a frame.
+    //
+    // The overview's own blur is unaffected: hook_blur_optimizations() already forces
+    // the live blur path while tiles are being rendered scaled.
+    if (const PHLMONITOR monitor = get_monitor()) {
+        saved_blur_fb_dirty           = monitor->m_blurFBDirty;
+        saved_blur_fb_should_render   = monitor->m_blurFBShouldRender;
+        monitor->m_blurFBDirty        = false;
+        monitor->m_blurFBShouldRender = false;
+    }
+
     CClearPassElement::SClearData data;
     data.color = CHyprColor{0};
     IHyprRenderer::addPassElement(ctx, makeUnique<CClearPassElement>(data));
+    first_preview_element = IHyprRenderer::currentPass(ctx).m_passElements.size();
 }
 
 std::vector<WORKSPACEID> HTLayoutBase::jump_targets() const {
     std::vector<std::pair<WORKSPACEID, HTWorkspace>> ordered;
     ordered.reserve(overview_layout.size());
-    for (const auto& entry : overview_layout)
+    for (const auto& entry : overview_layout) {
+        if (entry.first <= 0 || entry.second.box.empty())
+            continue;
         ordered.push_back(entry);
+    }
 
     std::sort(ordered.begin(), ordered.end(), [](const auto& lhs, const auto& rhs) {
         if (lhs.second.y != rhs.second.y)
@@ -120,13 +137,22 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
     if (view == nullptr || monitor == nullptr || !view->active || view->closing)
         return;
 
-    static constexpr std::string_view LABELS  = "1234567890abcdefghijklmnopqrstuvwxyz";
-    const auto                        targets = jump_targets();
-    const size_t                      count   = std::min(targets.size(), LABELS.size());
+    static auto font = CConfigValue<std::string>("misc:font_family");
+    if (label_font != *font) {
+        label_font = *font;
+        labels     = {};
+    }
+    const bool   show_names = HTConfig::jumpShowWorkspaceNames();
+    const auto   targets    = jump_targets();
+    const size_t count      = std::min(targets.size(), LABELS.size());
 
-    const int                         font_size =
-        std::max(1, static_cast<int>(HTConfig::jumpLabelSize() * monitor->m_scale));
-    const float           padding           = std::max(4.f, font_size * 0.35f);
+    const auto   tile = calculate_ws_box(0, 0, HT_VIEW_OPENED);
+    if (tile.empty())
+        return;
+    const int   font_size = std::clamp<double>(HTConfig::jumpLabelSize() * monitor->m_scale, 1.,
+                                               std::max(1., tile.h / 2));
+    const float padding   = std::max(4.f, font_size * 0.35f);
+    const int   max_width = std::max(1., tile.w - 2 * padding);
     const Config::INTEGER label_color_value = HTConfig::jumpLabelColor();
     const CHyprColor      label_color{static_cast<uint64_t>(label_color_value)};
     const CHyprColor      background_color{static_cast<uint64_t>(HTConfig::jumpLabelBackground())};
@@ -140,14 +166,21 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
         if (workspace_box.intersection(monitor_box).empty())
             continue;
 
-        // Text rasterization is relatively expensive and these glyphs are immutable for a
-        // given scale/color, so retain one texture per rendered label style.
-        const HTJumpLabelKey texture_key{LABELS[i], font_size, label_color_value};
-        auto&                texture = ht_manager->jump_label_textures[texture_key];
-        if (texture == nullptr) {
-            texture = g_pHyprRenderer->renderText(std::string(1, LABELS[i]), label_color, font_size,
-                                                  false, "", 0, 700);
+        const auto workspace =
+            show_names ? HT::workspace_for_monitor(targets[i], monitor) : nullptr;
+        const auto label = workspace && !workspace->displayName().empty() ?
+            workspace->displayName() :
+            std::string(1, LABELS[i]);
+
+        // One entry per visible key bounds the cache even when workspaces are renamed.
+        auto& cached = labels[i];
+        if (!cached.texture || cached.text != label || cached.font_size != font_size ||
+            cached.width != max_width || cached.color != label_color_value) {
+            cached = {label, font_size, max_width, label_color_value,
+                      g_pHyprRenderer->renderText(label, label_color, font_size, false, label_font,
+                                                  max_width, 700)};
         }
+        const auto& texture = cached.texture;
         if (texture == nullptr)
             continue;
 
@@ -168,24 +201,23 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
     }
 }
 
-const std::string CLEAR_PASS_ELEMENT_NAME = "CClearPassElement";
-
-void              HTLayoutBase::post_render(CRenderContext& ctx) {
-    bool first = true;
-    std::erase_if(IHyprRenderer::currentPass(ctx).m_passElements, [&first](const auto& e) {
-        const auto* data = [&]() {
-            if constexpr (requires { e.element; })
-                return &e;
-            else
-                return e.get();
-        }();
-        bool res = data->element->passName() == CLEAR_PASS_ELEMENT_NAME && !first;
-        first    = false;
-        return res;
-    });
+void HTLayoutBase::post_render(CRenderContext& ctx) {
+    // Tile backgrounds may clear the framebuffer. Leave earlier passes alone.
+    auto&      elements = IHyprRenderer::currentPass(ctx).m_passElements;
+    const auto first    = elements.begin() + std::min(first_preview_element, elements.size());
+    elements.erase(
+        std::remove_if(first, elements.end(),
+                       [](const auto& entry) { return entry.element->type() == EK_CLEAR; }),
+        elements.end());
     render_jump_labels(ctx);
     IHyprRenderer::addPassElement(ctx, makeUnique<HTPassElement>());
-    // g_pHyprOpenGL->setDamage(CRegion {CBox {0, 0, INT32_MAX, INT32_MAX}});
+
+    // Hand the blur-FB state back exactly as render() found it, so a refresh that
+    // fell due while the overview was open still happens once it closes.
+    if (const PHLMONITOR monitor = get_monitor()) {
+        monitor->m_blurFBDirty        = saved_blur_fb_dirty;
+        monitor->m_blurFBShouldRender = saved_blur_fb_should_render;
+    }
 }
 
 PHLMONITOR HTLayoutBase::get_monitor() {
@@ -219,43 +251,12 @@ WORKSPACEID HTLayoutBase::get_ws_id_from_xy(int x, int y) {
     return WORKSPACE_INVALID;
 }
 
-CBox HTLayoutBase::get_global_window_box(PHLWINDOW window, WORKSPACEID workspace_id) {
-    if (window == nullptr)
-        return {};
-
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return {};
-
-    const PHLWORKSPACE workspace = HT::find_workspace(workspace_id);
-    if (workspace == nullptr || workspace->m_monitor != monitor)
-        return {};
-
-    const CBox     ws_window_box = window->getWindowMainSurfaceBox();
-
-    const Vector2D top_left = local_ws_unscaled_to_global(ws_window_box.pos() - monitor->m_position,
-                                                          HT::workspace_id(workspace));
-    const Vector2D bottom_right = local_ws_unscaled_to_global(
-        ws_window_box.pos() + ws_window_box.size() - monitor->m_position,
-        HT::workspace_id(workspace));
-
-    return {top_left, bottom_right - top_left};
-}
-
-CBox HTLayoutBase::layout_box(WORKSPACEID workspace_id) const {
-    // operator[] would insert an empty slot at (0, 0) that get_ws_id_from_xy could then return.
-    const auto it = overview_layout.find(workspace_id);
-    return it == overview_layout.end() ? CBox{} : it->second.box;
-}
-
 CBox HTLayoutBase::get_global_ws_box(WORKSPACEID workspace_id) {
-    const CBox scaled_ws_box = layout_box(workspace_id);
-    if (scaled_ws_box.empty())
+    const auto monitor = get_monitor();
+    const auto tile    = overview_layout.find(workspace_id);
+    if (!monitor || monitor->m_scale <= 0 || tile == overview_layout.end())
         return {};
-    const Vector2D top_left = local_ws_scaled_to_global(scaled_ws_box.pos(), workspace_id);
-    const Vector2D bottom_right =
-        local_ws_scaled_to_global(scaled_ws_box.pos() + scaled_ws_box.size(), workspace_id);
-    return {top_left, bottom_right - top_left};
+    return HTGeometry::tile_to_global(tile->second.box, monitor->m_position, monitor->m_scale);
 }
 
 Vector2D HTLayoutBase::global_to_local_ws_unscaled(Vector2D pos, WORKSPACEID workspace_id) {
@@ -263,25 +264,12 @@ Vector2D HTLayoutBase::global_to_local_ws_unscaled(Vector2D pos, WORKSPACEID wor
     if (monitor == nullptr)
         return {};
 
-    const CBox workspace_box = layout_box(workspace_id);
-    if (workspace_box.empty())
+    const auto tile = overview_layout.find(workspace_id);
+    if (monitor->m_scale <= 0 || monitor->m_transformedSize.x <= 0 ||
+        tile == overview_layout.end() || tile->second.box.empty())
         return {};
-    pos -= monitor->m_position;
-    pos *= monitor->m_scale;
-    pos -= workspace_box.pos();
-    pos /= monitor->m_scale;
-    pos /= workspace_box.w / monitor->m_transformedSize.x;
-    return pos;
-}
-
-Vector2D HTLayoutBase::global_to_local_ws_scaled(Vector2D pos, WORKSPACEID workspace_id) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return {};
-
-    pos = global_to_local_ws_unscaled(pos, workspace_id);
-    pos *= monitor->m_scale;
-    return pos;
+    return HTGeometry::global_to_workspace(pos, tile->second.box, monitor->m_position,
+                                           monitor->m_scale, monitor->m_transformedSize.x);
 }
 
 Vector2D HTLayoutBase::local_ws_unscaled_to_global(Vector2D pos, WORKSPACEID workspace_id) {
@@ -289,22 +277,10 @@ Vector2D HTLayoutBase::local_ws_unscaled_to_global(Vector2D pos, WORKSPACEID wor
     if (monitor == nullptr)
         return {};
 
-    const CBox workspace_box = layout_box(workspace_id);
-    if (workspace_box.empty())
+    const auto tile = overview_layout.find(workspace_id);
+    if (monitor->m_scale <= 0 || monitor->m_transformedSize.x <= 0 ||
+        tile == overview_layout.end() || tile->second.box.empty())
         return {};
-    pos *= workspace_box.w / monitor->m_transformedSize.x;
-    pos *= monitor->m_scale;
-    pos += workspace_box.pos();
-    pos /= monitor->m_scale;
-    pos += monitor->m_position;
-    return pos;
-}
-
-Vector2D HTLayoutBase::local_ws_scaled_to_global(Vector2D pos, WORKSPACEID workspace_id) {
-    const PHLMONITOR monitor = get_monitor();
-    if (monitor == nullptr)
-        return {};
-
-    pos /= monitor->m_scale;
-    return local_ws_unscaled_to_global(pos, workspace_id);
+    return HTGeometry::workspace_to_global(pos, tile->second.box, monitor->m_position,
+                                           monitor->m_scale, monitor->m_transformedSize.x);
 }

@@ -32,6 +32,10 @@ test-icons:
 test-overview:
     nix build -L ".#checks.$(nix eval --raw --impure --expr builtins.currentSystem).overview-behavior"
 
+# Exercise workspace layouts, input routing, and transitions without a compositor.
+test-workspace:
+    nix build -L ".#checks.$(nix eval --raw --impure --expr builtins.currentSystem).workspace-behavior"
+
 # Run the experimental audio attribution against the live session, without loading the plugin.
 audio-attribution *args:
     mkdir -p build

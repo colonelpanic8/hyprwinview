@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Integrate Hyprtasking's grid and linear layouts while keeping both Lua APIs and configuration namespaces.
+- Keep key and button releases paired across mode switches. Cancel overview drags safely on Escape, reload, monitor removal, or session lock.
+- Preserve workspace animations, desktop blur, and monitor ownership when drawing previews. Fix scaling, rotation, and swipe handling.
+- Add optional left-click selection, workspace name labels, layer scrolling, selection outlines, custom grid animations, linear auto-fit, and per-monitor closing.
+- Improve window label rendering, icon lookup, audio badge updates, and Lua argument handling.
+
 ## 0.3.0
 
 - Support Hyprland 0.57: follow its window, workspace, keybind, logging, and render-context APIs. Hyprland 0.56 is supported by the 0.2.2 release.

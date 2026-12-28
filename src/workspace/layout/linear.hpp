@@ -2,6 +2,7 @@
 
 #include "../types.hpp"
 #include "layout_base.hpp"
+#include "linear_metrics.hpp"
 
 class HTLayoutLinear final : public HTLayoutBase {
   private:
@@ -9,28 +10,26 @@ class HTLayoutLinear final : public HTLayoutBase {
     PHLANIMVAR<float> view_offset;
     PHLANIMVAR<float> blur_strength;
     PHLANIMVAR<float> dim_opacity;
-
-    bool              rendering_standard_ws = false;
+    HTLinearMetrics   metrics;
+    CBox              strip_box(PHLMONITOR monitor, float progress) const;
 
   public:
     HTLayoutLinear(VIEWID view_id);
-    virtual ~HTLayoutLinear() = default;
 
-    virtual std::string layout_name();
+    std::string layout_name() override;
 
-    virtual CBox        calculate_ws_box(int x, int y, HTViewStage stage);
+    CBox        calculate_ws_box(int x, int y, HTViewStage stage) override;
 
-    virtual void        close_open_lerp(float perc);
-    virtual void        on_show(CallbackFun on_complete);
-    virtual void        on_hide(CallbackFun on_complete);
-    virtual void        on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun on_complete);
+    void        close_open_lerp(float perc) override;
+    void        on_show(CallbackFun on_complete) override;
+    void        on_hide(CallbackFun on_complete) override;
+    void        on_move(WORKSPACEID old_id, WORKSPACEID new_id, CallbackFun on_complete) override;
 
-    virtual bool        on_mouse_axis(double delta);
+    bool        on_mouse_axis(double delta) override;
 
-    virtual bool        should_manage_mouse();
-    virtual bool        should_render_window(PHLWINDOW window);
-    virtual float       drag_window_scale();
-    virtual void        init_position();
-    virtual void        build_overview_layout(HTViewStage stage);
-    virtual void        render(CRenderContext& ctx);
+    bool        should_manage_mouse() override;
+    float       drag_window_scale() override;
+    void        init_position() override;
+    void        build_overview_layout(HTViewStage stage) override;
+    void        render(Render::CRenderContext& ctx) override;
 };

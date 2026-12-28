@@ -1,10 +1,13 @@
 #pragma once
 
+#include <array>
 #include <hyprland/src/SharedDefs.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
+#include <hyprland/src/render/Context.hpp>
 #include <hyprutils/math/Box.hpp>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -17,9 +20,33 @@ enum HTViewStage {
 };
 
 class HTLayoutBase {
+    static constexpr std::string_view LABELS = "1234567890abcdefghijklmnopqrstuvwxyz";
+
+    struct CachedLabel {
+        std::string          text;
+        int                  font_size = 0;
+        int                  width     = 0;
+        Config::INTEGER      color     = 0;
+        SP<Render::ITexture> texture;
+    };
+
+    std::string                            label_font;
+    std::array<CachedLabel, LABELS.size()> labels;
+
   protected:
     // Same as monitor_id of the parent view
     VIEWID view_id;
+
+    // Monitor blur-FB state saved for the duration of an overview render;
+    // see render() / post_render().
+    bool                 saved_blur_fb_dirty         = false;
+    bool                 saved_blur_fb_should_render = false;
+    size_t               first_preview_element       = 0;
+
+    PHLANIMVAR<Vector2D> preview_offset;
+    PHLANIMVAR<float>    preview_alpha;
+    void                 render_workspace_at_box(Render::CRenderContext& ctx, PHLMONITOR monitor,
+                                                 PHLWORKSPACE workspace, const Time::steady_tp& time, CBox box);
 
   public:
     using CallbackFun = Hyprutils::Animation::CBaseAnimatedVariable::CallbackFun;
@@ -62,38 +89,31 @@ class HTLayoutBase {
     // Should return true if when active, hyprtasking should manage the mouse button actions
     // (warping to appropriate position and smoothing the drag window, if it exists)
     virtual bool should_manage_mouse();
-    // Called assuming that at least one overview is active (not nec on this monitor)
-    virtual bool should_render_window(PHLWINDOW window);
     // The scale the drag window should be rendered at (about the mouse cursor)
-    virtual float drag_window_scale();
+    virtual float drag_window_scale() = 0;
     // Only to be called when closed, init/reset the position in case of config/monitor change
-    virtual void init_position();
+    virtual void init_position() = 0;
     // Populate overview_layout as if the overview was at a given stage
-    virtual void build_overview_layout(HTViewStage stage);
+    virtual void build_overview_layout(HTViewStage stage) = 0;
 
     // Render the overview
-    virtual void render(CRenderContext& ctx);
+    virtual void render(Render::CRenderContext& ctx);
 
     // Workspaces in the same visual order used by the keyboard jump labels.
     std::vector<WORKSPACEID>   jump_targets() const;
     std::optional<WORKSPACEID> jump_target(size_t index) const;
 
     // Prevent simplification from happening in the plugin, remove all clear pass objects
-    void post_render(CRenderContext& ctx);
+    void post_render(Render::CRenderContext& ctx);
 
     // Draw keyboard jump labels over the workspace previews.
-    void                render_jump_labels(CRenderContext& ctx);
+    void        render_jump_labels(Render::CRenderContext& ctx);
 
-    PHLMONITOR          get_monitor();
-    WORKSPACEID         get_ws_id_from_global(Vector2D pos);
-    WORKSPACEID         get_ws_id_from_xy(int x, int y);
-    std::pair<int, int> get_current_ws_xy();
-    CBox                get_global_window_box(PHLWINDOW window, WORKSPACEID workspace_id);
-    CBox                get_global_ws_box(WORKSPACEID workspace_id);
-    CBox                layout_box(WORKSPACEID workspace_id) const;
+    PHLMONITOR  get_monitor();
+    WORKSPACEID get_ws_id_from_global(Vector2D pos);
+    WORKSPACEID get_ws_id_from_xy(int x, int y);
+    CBox        get_global_ws_box(WORKSPACEID workspace_id);
 
-    Vector2D            global_to_local_ws_scaled(Vector2D pos, WORKSPACEID workspace_id);
-    Vector2D            global_to_local_ws_unscaled(Vector2D pos, WORKSPACEID workspace_id);
-    Vector2D            local_ws_scaled_to_global(Vector2D pos, WORKSPACEID workspace_id);
-    Vector2D            local_ws_unscaled_to_global(Vector2D pos, WORKSPACEID workspace_id);
+    Vector2D    global_to_local_ws_unscaled(Vector2D pos, WORKSPACEID workspace_id);
+    Vector2D    local_ws_unscaled_to_global(Vector2D pos, WORKSPACEID workspace_id);
 };

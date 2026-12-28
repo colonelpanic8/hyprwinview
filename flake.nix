@@ -142,12 +142,22 @@
       workspace-behavior =
         pkgs.runCommand "hyprwinview-workspace-behavior-tests" {
           inherit src;
-          nativeBuildInputs = [pkgs.gcc];
+          nativeBuildInputs = [pkgs.gcc pkgs.pkg-config pkgs.python3];
+          buildInputs = [pkgs.hyprutils pkgs.libxkbcommon];
         } ''
-          c++ -std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined \
-            -fno-sanitize-recover=undefined -I"$src/src" \
-            "$src/tests/workspace_limits.cpp" -o test-workspace
-          ./test-workspace
+          python3 "$src/tests/workspace/extract_handlers.py" .
+          for test in "$src/tests/workspace_limits.cpp" "$src"/tests/workspace/*.cpp; do
+            echo "Running $(basename "$test")"
+            sources=("$test")
+            if [[ $test == */handlers.cpp ]]; then
+              sources+=("$src/src/overview/keys.cpp")
+            fi
+            c++ -std=c++23 -O1 -g -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined \
+              -fno-sanitize-recover=undefined -I"$src/src" -I. \
+              "''${sources[@]}" $(pkg-config --cflags --libs hyprutils xkbcommon) \
+              -o test-workspace
+            ./test-workspace
+          done
           touch "$out"
         '';
 

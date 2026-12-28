@@ -1,5 +1,6 @@
 #define WLR_USE_UNSTABLE
 
+#include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/values/types/ColorValue.hpp>
@@ -30,6 +31,7 @@ static CHyprSignalListener renderStage;
 static CHyprSignalListener monitorRemoved;
 static CHyprSignalListener configPreReload;
 static CHyprSignalListener configReloaded;
+static CHyprSignalListener sessionLock;
 static CHyprSignalListener keyboardKey;
 static CHyprSignalListener mouseButton;
 
@@ -76,7 +78,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
                 return;
 
             uploadReadyAppIcons();
-            if (!g_pWindowOverview)
+            if (!g_pWindowOverview || g_pSessionLockManager->isSessionLocked())
                 return;
 
             if (event.monitor && g_pWindowOverview->pMonitor == event.monitor) {
@@ -108,16 +110,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprwinview", "configure", ::luaWinviewConfigure);
     Winview::initAudioIndicator();
 
-    initializeWorkspaceOverview(handle);
-    // After the workspace overview's listeners, which overwrite `cancelled`.
-    keyboardKey = Event::bus()->m_events.input.keyboard.key.listen(
-        [](const IKeyboard::SKeyEvent& event, Event::SCallbackInfo& info) {
-            handleWindowOverviewKey(event, info);
-        });
-    mouseButton = Event::bus()->m_events.input.mouse.button.listen(
-        [](const IPointer::SButtonEvent& event, Event::SCallbackInfo& info) {
-            handleWindowOverviewButton(event, info);
-        });
+    initializeWorkspaceOverview();
+    keyboardKey = Event::bus()->m_events.input.keyboard.key.listen(handleOverviewKey);
+    mouseButton = Event::bus()->m_events.input.mouse.button.listen(handleOverviewButton);
+    sessionLock = g_pSessionLockManager->m_events.lock.listen([] {
+        closeWindowOverviewImmediately();
+        closeWorkspaceOverviewImmediately();
+        resetOverviewInput();
+    });
     HyprlandAPI::reloadConfig();
     initializeAppIconCache();
 
@@ -133,9 +133,11 @@ APICALL EXPORT void PLUGIN_EXIT() {
     monitorRemoved.reset();
     configPreReload.reset();
     configReloaded.reset();
+    sessionLock.reset();
     keyboardKey.reset();
     mouseButton.reset();
-    resetWindowOverviewInput();
+    Winview::keyOverrides().reset();
+    resetOverviewInput();
     g_pWindowOverview.reset();
     clearOverviewLabelCache();
     Winview::shutdownAudioIndicator();
@@ -144,5 +146,4 @@ APICALL EXPORT void PLUGIN_EXIT() {
     auto& pass = g_pHyprRenderer->context().m_pass;
     pass.removeAllOfType("CWinviewPassElement");
     pass.removeAllOfType("COverviewRenderContextPassElement");
-    pass.removeAllOfType("HTDisableSimplification");
 }

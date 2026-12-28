@@ -1,6 +1,9 @@
 #include <linux/input-event-codes.h>
 
 #include <cmath>
+#include <utility>
+#include <hyprutils/utils/ScopeGuard.hpp>
+#include <hyprland/src/managers/SessionLockManager.hpp>
 #include <vector>
 
 #include <hyprland/src/Compositor.hpp>
@@ -31,6 +34,11 @@
 #include "globals.hpp"
 #include "layout/grid.hpp"
 #include "layer.hpp"
+#include "module.hpp"
+#include "pass/pass_element.hpp"
+#include "radius_scale.hpp"
+#include "render.hpp"
+#include "tile_window_visibility.hpp"
 #include "overview.hpp"
 #include "types.hpp"
 #include "../overview.hpp"
@@ -41,18 +49,23 @@ using namespace Config::Values;
 
 static std::vector<CHyprSignalListener> callbackListeners;
 
-#define DISPATCHER(name)                                                                                   \
-    static SDispatchResult dispatch_##name(std::string arg);                                               \
-    static int             lua_##name(lua_State* L) {                                                      \
-        const char* arg = luaL_optstring(L, 1, "");                                            \
-        return Winview::luaBoundary(L, [arg](lua_State*) -> std::expected<void, std::string> { \
-            const auto result = dispatch_##name(arg);                                          \
-            if (!result.success)                                                               \
-                return std::unexpected(result.error);                                          \
-            return {};                                                                         \
-        });                                                                                    \
-    }                                                                                                      \
-    static SDispatchResult dispatch_##name([[maybe_unused]] std::string arg)
+#define DISPATCHER(name)                                                                           \
+    static SDispatchResult run_##name(std::string arg);                                            \
+    static SDispatchResult dispatch_##name(std::string arg) {                                      \
+        if (g_pSessionLockManager->isSessionLocked())                                              \
+            return {};                                                                             \
+        return run_##name(std::move(arg));                                                         \
+    }                                                                                              \
+    static int lua_##name(lua_State* L) {                                                          \
+        const char* arg = luaL_optstring(L, 1, "");                                                \
+        return Winview::luaBoundary(L, [arg](lua_State*) -> std::expected<void, std::string> {     \
+            const auto result = dispatch_##name(arg);                                              \
+            if (!result.success)                                                                   \
+                return std::unexpected(result.error);                                              \
+            return {};                                                                             \
+        });                                                                                        \
+    }                                                                                              \
+    static SDispatchResult run_##name([[maybe_unused]] std::string arg)
 
 // Hyprland 0.57 removed named string dispatchers, so there is nothing to pass through to.
 static SDispatchResult dispatch(std::string arg) {
@@ -72,43 +85,15 @@ static SDispatchResult dispatch_if(std::string arg, bool is_active) {
             // silently exit with no error cuz hyprland
             // does not have support for error silencing on lua side
             case Config::CONFIG_LUA: return {};
-            default: return {.success = false, .error = "what config did vaxry cook again??"};
+            default: return {.success = false, .error = "unsupported configuration type"};
         }
     }
     return dispatch(arg);
 }
 
-static void set_layer(PHTVIEW view, int new_layer) {
-    if (view == nullptr)
-        return;
-
-    // HACK: Prevent no focus when closing the view
-    // Makes layers less responsive and less buggy
-    // Ideally we would wait for it to close and then update
-    // Or update the destination as the offset is changing
-    // If you wanna fix this, then test it
-    // on a multimonitor setup with this command:
-    //   hyprctl dispatch --batch 'dispatch hyprtasking:setlayer -1;
-    //   dispatch hyprtasking:move left;
-    //   dispatch hyprtasking:toggle cursor;
-    //   dispatch hyprtasking:setlayer -1;
-    //   dispatch hyprtasking:toggle cursor;
-    //   dispatch hyprtasking:toggle cursor;
-    //   dispatch hyprtasking:move down;
-    //   dispatch hyprtasking:setlayer +1;
-    //   dispatch hyprtasking:toggle cursor'
-    if (view->closing)
-        return;
-    const PHLMONITOR monitor = view->get_monitor();
-    LOG(Log::DEBUG, "[Hyprtasking] View \"{}\", previous layer: {}, new: {}",
-        monitor == nullptr ? "?" : monitor->m_name, view->layout->layer, new_layer);
-    view->layout->layer = new_layer;
-}
-
 static SDispatchResult change_layer(std::string arg, bool move_window) {
     if (ht_manager == nullptr)
         return {.success = false, .error = "ht_manager is null"};
-    ht_manager->refresh_grid_caches_if_dirty();
 
     const PHTVIEW cursor_view = ht_manager->get_view_from_cursor();
     if (cursor_view == nullptr)
@@ -117,16 +102,18 @@ static SDispatchResult change_layer(std::string arg, bool move_window) {
     if (cursor_view->layout->layout_name() != "grid")
         return {.success = false, .error = "layers are only supported in grid layout"};
 
+    ht_manager->refresh_grid_caches_if_dirty();
     const int  LAYERS         = HTConfig::positiveGridLayers();
     const int  LOOP_LAYERS    = HTConfig::gridLoopLayers();
     const int  original_layer = cursor_view->layout->layer;
 
-    const auto target_layer = HT::targetLayer(arg, original_layer, LAYERS, LOOP_LAYERS != 0);
-    if (!target_layer)
-        return {.success = false, .error = target_layer.error()};
-    if (*target_layer < 0 || *target_layer >= LAYERS)
+    const auto requested =
+        HT::targetLayer(arg.empty() ? "+1" : arg, original_layer, LAYERS, LOOP_LAYERS);
+    if (!requested)
+        return {.success = false, .error = requested.error()};
+    if (*requested < 0 || *requested >= LAYERS || cursor_view->closing)
         return {};
-    const int        resulting_layer = static_cast<int>(*target_layer);
+    const int        resulting_layer = static_cast<int>(*requested);
 
     const PHLMONITOR monitor = cursor_view->get_monitor();
     if (monitor == nullptr)
@@ -146,8 +133,9 @@ static SDispatchResult change_layer(std::string arg, bool move_window) {
     if (target_ws_id == WORKSPACE_INVALID)
         return {.success = false, .error = "target slot has no workspace"};
 
-    set_layer(cursor_view, resulting_layer);
-    cursor_view->move_id(target_ws_id, move_window);
+    cursor_view->layout->layer = resulting_layer;
+    if (!cursor_view->move_id(target_ws_id, move_window))
+        cursor_view->layout->layer = original_layer;
     return {};
 }
 
@@ -168,11 +156,14 @@ DISPATCHER(toggle) {
             ht_manager->hide_all_views();
         else
             ht_manager->show_all_views();
-    } else if (arg == "cursor" || arg == "") {
-        if (ht_manager->cursor_view_active())
-            ht_manager->hide_all_views();
-        else
+    } else if (arg == "current" || arg == "cursor" || arg.empty()) {
+        const auto view = ht_manager->get_view_from_cursor();
+        if (!view || !view->active || view->closing)
             ht_manager->show_cursor_view();
+        else if (arg == "current")
+            view->hide(false);
+        else
+            ht_manager->hide_all_views();
     } else {
         return {.success = false, .error = "invalid arg: " + arg};
     }
@@ -245,37 +236,26 @@ DISPATCHER(killhovered) {
 static void hook_render_workspace(void* thisptr, CRenderContext& ctx, PHLMONITOR monitor,
                                   PHLWORKSPACE workspace, const Time::steady_tp& now,
                                   const CBox& geometry) {
-    if (ht_manager == nullptr) {
-        ((render_workspace_t)(render_workspace_hook->m_original))(thisptr, ctx, monitor, workspace,
-                                                                  now, geometry);
+    const auto view = ht_manager ? ht_manager->get_view_from_monitor(monitor) : nullptr;
+    if (view && (view->active || view->navigating) && !monitor->isMirror() &&
+        monitor->m_activeWorkspace && !g_pSessionLockManager->isSessionLocked()) {
+        ht_manager->refresh_grid_caches_if_dirty();
+        const auto                    previous = std::exchange(overview_monitor, monitor.get());
+        Hyprutils::Utils::CScopeGuard restore([previous] { overview_monitor = previous; });
+        view->layout->render(ctx);
         return;
     }
-    const PHTVIEW view = ht_manager->get_view_from_monitor(monitor);
-    if (view != nullptr && (view->navigating || ht_manager->has_active_view())) {
-        // Moving workspaces between monitors mid-frame is unsafe; rules are enforced on show.
-        ht_manager->refresh_grid_caches_if_dirty(false);
-        view->layout->render(ctx);
-    } else {
-        ((render_workspace_t)(render_workspace_hook->m_original))(thisptr, ctx, monitor, workspace,
-                                                                  now, geometry);
-    }
+    ((render_workspace_t)render_workspace_hook->m_original)(thisptr, ctx, monitor, workspace, now,
+                                                            geometry);
 }
 
 typedef void (*render_texture_t)(void* thisptr, CRenderContext& ctx, SP<Render::ITexture> tex,
                                  const CBox&                                     box,
                                  Render::GL::CHyprOpenGLImpl::STextureRenderData data);
 
-// True while a tile / dragged-window is being rendered through an active renderModif.
-static bool render_modif_scaled(CRenderContext& ctx) {
-    auto& render_modif = ctx.m_data.renderModif;
-    return render_modif.enabled && !render_modif.modifs.empty();
-}
-
-// True only between the explicit context markers emitted around our scaled window or
-// workspace pass elements. Native renderModif paths -- workspace slides, special
-// workspaces, etc. -- remain on Hyprland's normal rendering path.
-static bool overview_scaled_render_active(CRenderContext& ctx) {
-    return overview_scaled_render && render_modif_scaled(ctx);
+static bool ht_scaled_render(CRenderContext& ctx) {
+    const auto& modif = ctx.m_data.renderModif;
+    return HTPassElement::scaled_context == &ctx && modif.enabled && !modif.modifs.empty();
 }
 
 // Hyprland applies the active renderModif to a texture's quad, but NOT to any of the
@@ -293,7 +273,7 @@ static void hook_render_texture(void* thisptr, CRenderContext& ctx, SP<Render::I
     auto& render_data  = ctx.m_data;
     auto& render_modif = render_data.renderModif;
 
-    if (!overview_scaled_render_active(ctx) || render_data.pMonitor == nullptr) {
+    if (!ht_scaled_render(ctx) || render_data.pMonitor == nullptr) {
         ((render_texture_t)(render_texture_hook->m_original))(thisptr, ctx, tex, box, data);
         return;
     }
@@ -303,9 +283,10 @@ static void hook_render_texture(void* thisptr, CRenderContext& ctx, SP<Render::I
                        render_data.pMonitor->m_transformedSize.y};
     data.damage     = &full_damage;
     data.clipRegion = {};
-    data.a *= overview_scaled_alpha;
+    data.a *= HTPassElement::scaled_alpha;
+    data.round                = ht_scaled_radius(data.round, render_modif.combinedScale());
     const CBox saved_clip_box = render_data.clipBox;
-    render_data.clipBox       = overview_scaled_clip.value_or(CBox{});
+    render_data.clipBox       = HTPassElement::scaled_clip;
 
     if (data.blur) {
         // The blur backdrop derives both its quad position and its sample UVs from
@@ -346,12 +327,15 @@ static void render_border_scaled(CRenderContext& ctx, CBox& box,
                                  Render::GL::CHyprOpenGLImpl::SBorderRenderData& data,
                                  Fn&&                                            call_original) {
     auto& render_modif = ctx.m_data.renderModif;
-    if (!overview_scaled_render_active(ctx)) {
+    if (!ht_scaled_render(ctx)) {
         call_original();
         return;
     }
     render_modif.applyToBox(box);
-    data.borderSize        = std::round(data.borderSize * render_modif.combinedScale());
+    const float scale      = render_modif.combinedScale();
+    data.round             = ht_scaled_radius(data.round, scale);
+    data.outerRound        = ht_scaled_outer_radius(data.outerRound, scale);
+    data.borderSize        = std::round(data.borderSize * scale);
     const auto saved_modif = render_modif;
     render_modif.enabled   = false;
     call_original();
@@ -387,26 +371,32 @@ typedef bool (*blur_optimizations_t)(void* thisptr, CRenderContext& ctx, PHLLS p
 // framebuffer (the overview as drawn so far), clipped to its tile.
 static bool hook_blur_optimizations(void* thisptr, CRenderContext& ctx, PHLLS pLayer,
                                     PHLWINDOW pWindow) {
-    if (overview_scaled_render_active(ctx))
+    if (ht_scaled_render(ctx))
         return false;
     return ((blur_optimizations_t)(blur_optimizations_hook->m_original))(thisptr, ctx, pLayer,
                                                                          pWindow);
 }
 
 static bool hook_should_render_window(void* thisptr, PHLWINDOW window, PHLMONITOR monitor) {
-    bool ori_result =
-        ((should_render_window_t)(should_render_window_hook->m_original))(thisptr, window, monitor);
-    if (ht_manager == nullptr || !ht_manager->has_active_view())
-        return ori_result;
-    const PHTVIEW view = ht_manager->get_view_from_monitor(monitor);
-    if (view == nullptr)
-        return ori_result;
-    return view->layout->should_render_window(window);
+    if (monitor && window && overview_monitor == monitor.get()) {
+        if (ht_manager && ht_manager->dragged_window() == window)
+            return false;
+        if (!window->m_workspace ||
+            !hyprtasking_tile_accepts_window(
+                rendering_workspace_tile,
+                static_cast<bool>(window->m_state & Desktop::View::WINDOW_STATE_PINNED),
+                window->onSpecialWorkspace(), window->m_workspace == monitor->m_activeWorkspace))
+            return false;
+    }
+    return ((should_render_window_t)should_render_window_hook->m_original)(thisptr, window,
+                                                                           monitor);
 }
 
 // isSolitaryBlocked is a CMonitor member, and a solitary client also enables direct
 // scanout; either one skips renderWorkspace and RENDER_LAST_MOMENT for that monitor.
 static uint32_t hook_is_solitary_blocked(void* thisptr, bool full) {
+    if (g_pSessionLockManager->isSessionLocked())
+        return (*(origIsSolitaryBlocked)is_solitary_blocked_hook->m_original)(thisptr, full);
     const PHLMONITOR monitor = static_cast<Monitor::CMonitor*>(thisptr)->m_self.lock();
     if (monitor != nullptr && g_pWindowOverview != nullptr &&
         g_pWindowOverview->pMonitor == monitor)
@@ -419,66 +409,59 @@ static uint32_t hook_is_solitary_blocked(void* thisptr, bool full) {
     return (*(origIsSolitaryBlocked)is_solitary_blocked_hook->m_original)(thisptr, full);
 }
 
-static void on_mouse_button(IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
-    if (ht_manager == nullptr)
-        return;
-
-    const PHTVIEW cursor_view = ht_manager->get_view_from_cursor();
-    if (cursor_view == nullptr)
-        return;
-
-    const bool         pressed = e.state == WL_POINTER_BUTTON_STATE_PRESSED;
-
-    const unsigned int drag_button   = HTConfig::dragButton();
-    const unsigned int select_button = HTConfig::selectButton();
-
-    if (pressed && e.button == drag_button) {
-        info.cancelled = ht_manager->start_window_drag();
-    } else if (!pressed && e.button == drag_button) {
-        info.cancelled = ht_manager->end_window_drag();
-    } else if (pressed && e.button == select_button) {
-        info.cancelled = ht_manager->exit_to_workspace();
-    }
-}
-
-static void on_key(IKeyboard::SKeyEvent e, Event::SCallbackInfo& info) {
-    if (ht_manager == nullptr)
-        return;
-    info.cancelled = ht_manager->on_key(e);
+static bool input_blocked(const Event::SCallbackInfo& info) {
+    return !ht_manager || info.cancelled || g_pSessionLockManager->isSessionLocked();
 }
 
 static void on_mouse_move(Vector2D, Event::SCallbackInfo& info) {
-    if (ht_manager == nullptr)
+    if (input_blocked(info))
         return;
     info.cancelled = ht_manager->on_mouse_move();
 }
 
 static void on_mouse_axis(IPointer::SAxisEvent e, Event::SCallbackInfo& info) {
-    if (ht_manager == nullptr)
+    if (input_blocked(info))
         return;
-    info.cancelled = ht_manager->on_mouse_axis(e.delta);
+    const auto view = ht_manager->get_view_from_cursor();
+    if (!view || !view->active)
+        return;
+    if (view->layout->layout_name() != "grid") {
+        if (!view->closing)
+            info.cancelled = view->layout->on_mouse_axis(e.delta);
+        return;
+    }
+
+    // Do not scroll the client behind a grid, even when switching is disabled.
+    info.cancelled = true;
+    if (view->closing || e.axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
+        return;
+    ht_manager->refresh_grid_caches_if_dirty();
+    const auto step = static_cast<HTLayoutGrid*>(view->layout.get())->scroll_step(e.delta);
+    if (step)
+        change_layer(step > 0 ? "+1" : "-1", false);
 }
 
-static void on_swipe_begin(IPointer::SSwipeBeginEvent, Event::SCallbackInfo&) {
-    if (ht_manager == nullptr)
+static void on_swipe_begin(IPointer::SSwipeBeginEvent, Event::SCallbackInfo& info) {
+    if (input_blocked(info))
         return;
     ht_manager->swipe_start();
 }
 
 static void on_swipe_update(IPointer::SSwipeUpdateEvent e, Event::SCallbackInfo& info) {
-    if (ht_manager == nullptr)
+    if (input_blocked(info))
         return;
     info.cancelled = ht_manager->swipe_update(e);
 }
 
-static void on_swipe_end(IPointer::SSwipeEndEvent, Event::SCallbackInfo& info) {
+static void on_swipe_end(IPointer::SSwipeEndEvent e, Event::SCallbackInfo& info) {
     if (ht_manager == nullptr)
         return;
-    info.cancelled = ht_manager->swipe_end();
+    // Hyprland must see every swipe end to clear its active gesture before a pinch.
+    ht_manager->swipe_end(e.cancelled || info.cancelled);
 }
 
 static void cancel_event(Event::SCallbackInfo& info) {
-    if (ht_manager == nullptr || !ht_manager->cursor_view_active())
+    if (input_blocked(info) || !ht_manager->cursor_view_active())
         return;
     info.cancelled = true;
 }
@@ -488,18 +471,9 @@ static void register_monitors() {
         ht_manager->register_monitors();
 }
 
-static void mark_grid_caches_dirty() {
-    if (ht_manager != nullptr)
-        ht_manager->mark_grid_caches_dirty();
-}
-
 static void on_monitor_removed(PHLMONITOR monitor) {
     if (ht_manager == nullptr || monitor == nullptr)
         return;
-    // The cursor override, drag mode and swipe/jump state are shared by every view.
-    const PHTVIEW view = ht_manager->get_view_from_id(monitor->m_id);
-    if (view != nullptr && (view->active || view->closing || view->navigating))
-        ht_manager->hide_all_views_immediately();
     ht_manager->remove_view_for_monitor_id(monitor->m_id);
     ht_manager->refresh_all_grid_caches();
 }
@@ -508,27 +482,28 @@ static void on_config_reloaded() {
     if (ht_manager == nullptr)
         return;
 
-    ht_manager->jump_label_textures.clear();
-
-    // re-init scale and offset for inactive views, change layout if changed
-    const Config::STRING new_layout = HTConfig::layout();
-    for (PHTVIEW& view : ht_manager->views) {
-        if (view == nullptr)
+    ht_manager->swipe_end(true);
+    ht_manager->cancel_interaction();
+    const auto new_layout = HTConfig::layout();
+    const bool close      = HTConfig::closeOverviewOnReload();
+    for (const auto& view : ht_manager->views) {
+        if (!view)
             continue;
         if (view->layout->layout_name() != new_layout) {
-            // The old layout's animation variables, and the hide callback they would carry,
-            // are destroyed with it, so close without animating.
-            LOG(Log::DEBUG, "[Hyprtasking] Changing overview layout on config reload");
-            view->hideImmediately();
+            // Replacing the layout destroys its pending animation callbacks.
+            view->dismiss();
             view->change_layout(new_layout);
-        } else if (HTConfig::closeOverviewOnReload() && view->active && !view->closing) {
-            LOG(Log::DEBUG, "[Hyprtasking] Closing overview on config reload");
+        } else if (close && view->active && !view->closing) {
             view->hide(false);
         }
     }
 
-    // Also picks up monitors that were still unsized when monitor.added fired.
-    ht_manager->register_monitors();
+    register_monitors();
+}
+
+static void mark_grid_caches_dirty() {
+    if (ht_manager)
+        ht_manager->mark_grid_caches_dirty();
 }
 
 static void init_functions() {
@@ -640,10 +615,8 @@ static void init_functions() {
 
 static void register_callbacks() {
     callbackListeners.clear();
-    callbackListeners.push_back(Event::bus()->m_events.input.mouse.button.listen(on_mouse_button));
     callbackListeners.push_back(Event::bus()->m_events.input.mouse.move.listen(on_mouse_move));
     callbackListeners.push_back(Event::bus()->m_events.input.mouse.axis.listen(on_mouse_axis));
-    callbackListeners.push_back(Event::bus()->m_events.input.keyboard.key.listen(on_key));
 
     // TODO: support touch
     callbackListeners.push_back(Event::bus()->m_events.input.touch.down.listen(
@@ -661,8 +634,11 @@ static void register_callbacks() {
     callbackListeners.push_back(Event::bus()->m_events.config.reloaded.listen(on_config_reloaded));
     callbackListeners.push_back(Event::bus()->m_events.monitor.added.listen(register_monitors));
     callbackListeners.push_back(Event::bus()->m_events.monitor.removed.listen(on_monitor_removed));
-    callbackListeners.push_back(
-        Event::bus()->m_events.monitor.layoutChanged.listen(register_monitors));
+    callbackListeners.push_back(Event::bus()->m_events.monitor.layoutChanged.listen([] {
+        if (ht_manager)
+            ht_manager->cancel_interaction();
+        register_monitors();
+    }));
 
     // Synthetic slot IDs must not alias workspaces that appear on, or move to, other monitors.
     callbackListeners.push_back(Event::bus()->m_events.workspace.createdEarly.listen(
@@ -673,7 +649,6 @@ static void register_callbacks() {
         [](PHLWORKSPACE, PHLMONITOR) { mark_grid_caches_dirty(); }));
 }
 
-// every dispatcher funciton must have DISPATCHER(name) this to work
 #define add_dispatcher(name)                                                                       \
     {                                                                                              \
         HyprlandAPI::addDispatcherV2(PHANDLE, "hyprtasking:" #name, dispatch_##name);              \
@@ -718,53 +693,36 @@ static void init_config() {
 #undef REGISTER_HT_SETTING
 }
 
-void initializeWorkspaceOverview(HANDLE handle) {
-    PHANDLE = handle;
-
-    const std::string COMPOSITOR_HASH = __hyprland_api_get_hash();
-    const std::string CLIENT_HASH     = __hyprland_api_get_client_hash();
-
-    if (COMPOSITOR_HASH != CLIENT_HASH)
-        fail_exit("Mismatched headers! Can't proceed.");
-
-    if (ht_manager == nullptr)
-        ht_manager = std::make_unique<HTManager>();
-    else
-        ht_manager->reset();
-
+void initializeWorkspaceOverview() {
+    ht_manager = std::make_unique<HTManager>();
     init_config();
     add_dispatchers();
     register_callbacks();
     init_functions();
     register_monitors();
-
-    LOG(Log::DEBUG, "[Hyprtasking] Plugin initialized");
 }
 
 void shutdownWorkspaceOverview() {
-    LOG(Log::DEBUG, "[Hyprtasking] Plugin exiting");
     callbackListeners.clear();
-    if (ht_manager == nullptr)
-        return;
-
-    ht_manager->hide_all_views_immediately();
-    ht_manager->reset();
+    closeWorkspaceOverviewImmediately();
     ht_manager.reset();
-    overview_scaled_render = false;
-    overview_scaled_clip.reset();
-    overview_scaled_alpha = 1.F;
-}
-
-bool workspaceOverviewActive() {
-    return ht_manager != nullptr && ht_manager->has_active_view();
-}
-
-void closeWorkspaceOverview() {
-    if (ht_manager != nullptr && ht_manager->has_active_view())
-        ht_manager->hide_all_views();
+    HTPassElement::scaled_context = nullptr;
 }
 
 void closeWorkspaceOverviewImmediately() {
-    if (ht_manager != nullptr)
-        ht_manager->hide_all_views_immediately();
+    if (ht_manager)
+        ht_manager->dismiss_all();
+}
+
+bool handleWorkspaceKeyPress(const IKeyboard::SKeyEvent& event) {
+    return ht_manager && ht_manager->on_key_press(event);
+}
+
+bool handleWorkspaceButtonPress(uint32_t button) {
+    return ht_manager && ht_manager->press_button(button);
+}
+
+void releaseWorkspaceButton(uint32_t button, bool cancelled) {
+    if (ht_manager)
+        ht_manager->release_button(button, cancelled);
 }

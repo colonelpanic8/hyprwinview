@@ -1,197 +1,258 @@
 #include <linux/input-event-codes.h>
 
+#include <algorithm>
 #include <array>
-#include <optional>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/state/GlobalWindowController.hpp>
-#include <hyprland/src/desktop/state/ViewState.hpp>
-#include <hyprland/src/macros.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
+#include <hyprland/src/macros.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
-#include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
-#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <utility>
 
 #include "config.hpp"
+#include "layout/geometry.hpp"
 #include "manager.hpp"
-#include "overview.hpp"
 #include "../overview.hpp"
+#include "overview.hpp"
 
-void HTManager::change_mouse_bind_mode(eMouseBindMode mode) {
-    if (mode == MBIND_INVALID) {
-        if (g_layoutManager->dragController()->target())
-            g_layoutManager->endDragTarget();
-        drag_window.reset();
-        return;
-    }
-
-    if (g_layoutManager->dragController()->target())
-        return;
-
-    const Vector2D  mouse_coords = g_pInputManager->getMouseCoordsInternal();
-    const PHLWINDOW window       = Desktop::viewState()->hitTest().windowAt(
-        mouse_coords,
-        Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS |
-            Desktop::View::ALLOW_FLOATING);
-    if (window == nullptr)
-        return;
-
-    if (!Fullscreen::controller()->isFullscreen(window) && mode == MBIND_MOVE &&
-        window->presentation().checkInputOnDecorations(INPUT_TYPE_DRAG_START, mouse_coords))
-        return;
-
-    // Only tiled windows are shrunk by Hyprland's drag float; fullscreen restores an unrelated
-    // geometry, so leave those on the plain layout scale.
-    drag_window.reset();
-    if (mode == MBIND_MOVE && !window->isFloating() &&
-        !Fullscreen::controller()->isFullscreen(window)) {
-        drag_window      = window;
-        drag_window_size = window->getWindowMainSurfaceBox().size();
-    }
-    g_layoutManager->beginDragTarget(window->layoutTarget(), mode);
-}
-
-float HTManager::drag_preview_scale(PHLWINDOW window, float layout_scale) {
-    const double width = window->getWindowMainSurfaceBox().w;
-    if (window != drag_window.lock() || drag_window_size.x <= 0 || width <= 0)
-        return layout_scale;
-    return layout_scale * drag_window_size.x / width;
-}
-
-bool HTManager::start_window_drag() {
-    const PHLMONITOR cursor_monitor =
-        State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
-    const PHTVIEW cursor_view = get_view_from_monitor(cursor_monitor);
-    if (cursor_monitor == nullptr || cursor_view == nullptr || !cursor_view->active ||
-        cursor_view->closing)
+bool HTManager::press_button(uint32_t button) {
+    if (press)
         return false;
 
-    if (!cursor_view->layout->should_manage_mouse()) {
-        // hide all views if should not manage mouse but active
+    const auto view = get_view_from_cursor();
+    if (!view || !view->active || view->closing || g_layoutManager->dragController()->target())
+        return false;
+
+    const bool         unified = HTConfig::clickDragEnabled();
+    const unsigned int drag    = unified ? BTN_LEFT : HTConfig::dragButton();
+    const unsigned int select  = HTConfig::selectButton();
+    if (button != drag && (button != select || !exit_to_workspace()))
+        return false;
+
+    press = MousePress{.button = button};
+    if (button != drag)
+        return true;
+
+    if (!view->layout->should_manage_mouse()) {
         hide_all_views();
         return true;
     }
 
-    const Vector2D    mouse_coords     = g_pInputManager->getMouseCoordsInternal();
-    const WORKSPACEID workspace_id     = cursor_view->layout->get_ws_id_from_global(mouse_coords);
-    PHLWORKSPACE      cursor_workspace = HT::find_workspace(workspace_id);
+    press->origin    = g_pInputManager->getMouseCoordsInternal();
+    press->workspace = view->layout->get_ws_id_from_global(press->origin);
+    if (press->workspace == WORKSPACE_INVALID)
+        return true;
+    press->monitor   = view->monitor_id;
+    press->window    = get_window_from_cursor(false);
+    press->unified   = unified;
+    press->threshold = std::max<Config::INTEGER>(0, HTConfig::clickDragThreshold());
+    press->action    = Interaction::Pending;
+    if (!unified)
+        start_window_drag();
+    return true;
+}
 
-    // If left click on non-workspace workspace, do nothing
-    if (cursor_workspace == nullptr)
-        return false;
+void HTManager::release_button(uint32_t button, bool cancelled) {
+    if (!press || press->button != button || press->action == Interaction::Completing)
+        return;
 
-    // PHLWORKSPACEREF o_workspace = cursor_monitor->m_activeWorkspace;
-    cursor_monitor->changeWorkspace(cursor_workspace, true);
-
-    const Vector2D workspace_coords =
-        cursor_view->layout->global_to_local_ws_unscaled(mouse_coords, workspace_id) +
-        cursor_monitor->m_position;
-
-    Pointer::mgr()->warpTo(workspace_coords);
-    change_mouse_bind_mode(MBIND_MOVE);
-    Pointer::mgr()->warpTo(mouse_coords);
-
-    const SP<Layout::ITarget> target = g_layoutManager->dragController()->target();
-    if (target == nullptr)
-        return false;
-
-    const PHLWINDOW  dragged_window = target->window();
-    const PHLMONITOR dragged_monitor =
-        dragged_window == nullptr ? nullptr : dragged_window->m_monitor.lock();
-    if (dragged_window != nullptr) {
-        if (g_layoutManager->dragController()->draggingTiled() && dragged_monitor != nullptr) {
-            const Vector2D pre_pos = cursor_view->layout->local_ws_unscaled_to_global(
-                dragged_window->positionAnimation()->value() - dragged_monitor->m_position,
-                workspace_id);
-            const Vector2D post_pos = cursor_view->layout->local_ws_unscaled_to_global(
-                dragged_window->positionAnimation()->goal() - dragged_monitor->m_position,
-                workspace_id);
-            const Vector2D mapped_pre_pos =
-                (pre_pos - mouse_coords) / cursor_view->layout->drag_window_scale() + mouse_coords;
-            const Vector2D mapped_post_pos =
-                (post_pos - mouse_coords) / cursor_view->layout->drag_window_scale() + mouse_coords;
-
-            dragged_window->positionAnimation()->setValueAndWarp(mapped_pre_pos);
-            *dragged_window->positionAnimation() = mapped_post_pos;
-        } else {
-            g_pInputManager->simulateMouseMovement();
+    if (cancelled)
+        cancel_interaction();
+    const auto action = std::exchange(press->action, Interaction::Completing);
+    if (action == Interaction::Dragging) {
+        if (!end_window_drag()) {
+            press->action = Interaction::Dragging;
+            cancel_interaction();
         }
+    } else if (action == Interaction::Pending) {
+        const auto view     = get_view_from_cursor();
+        const auto position = g_pInputManager->getMouseCoordsInternal();
+        if (view && view->monitor_id == press->monitor &&
+            position.distanceSq(press->origin) <= press->threshold * press->threshold &&
+            view->layout->get_ws_id_from_global(position) == press->workspace)
+            exit_to_workspace();
+    }
+    press.reset();
+}
+
+bool HTManager::on_mouse_move() {
+    if (!press || press->action != Interaction::Pending)
+        return false;
+    const auto mouse = g_pInputManager->getMouseCoordsInternal();
+    if (mouse.distanceSq(press->origin) <= press->threshold * press->threshold)
+        return true;
+    return !start_window_drag();
+}
+
+PHLWINDOW HTManager::dragged_window() const {
+    if (!press || press->action != Interaction::Dragging)
+        return nullptr;
+    const auto target = g_layoutManager->dragController()->target();
+    const auto window = press->window.lock();
+    return target && target->window() == window &&
+            g_layoutManager->dragController()->mode() == MBIND_MOVE ?
+        window :
+        nullptr;
+}
+
+float HTManager::drag_preview_scale(PHLWINDOW window, float layout_scale) {
+    if (!press || !window || window != press->window.lock())
+        return layout_scale;
+    return HTGeometry::drag_scale(layout_scale, press->tiled_width,
+                                  window->getWindowMainSurfaceBox().w);
+}
+
+bool HTManager::start_window_drag() {
+    // Native focus and cursor changes can synchronously deliver more motion.
+    press->action        = Interaction::Consumed;
+    const auto view      = get_view_from_id(press->monitor);
+    const auto monitor   = view ? view->get_monitor() : nullptr;
+    const auto workspace = HT::workspace_for_monitor(press->workspace, monitor);
+    const auto window    = press->window.lock();
+    if (!monitor || monitor->m_activeSpecialWorkspace || !view->active || view->closing ||
+        !workspace || !window || !window->mapped() || window->m_workspace != workspace ||
+        !window->layoutTarget() || g_layoutManager->dragController()->target() ||
+        view->layout->get_global_ws_box(press->workspace).empty() ||
+        view->layout->drag_window_scale() <= 0)
+        return false;
+
+    const auto grab = view->layout->global_to_local_ws_unscaled(press->origin, press->workspace) +
+        monitor->m_position;
+    if (!Fullscreen::controller()->isFullscreen(window) &&
+        window->presentation().checkInputOnDecorations(INPUT_TYPE_DRAG_START, grab))
+        return false;
+
+    const auto mouse         = g_pInputManager->getMouseCoordsInternal();
+    press->previous          = monitor->m_activeWorkspace;
+    press->source            = workspace;
+    press->original_box      = window->layoutTarget()->position();
+    press->floating          = window->isFloating();
+    press->fullscreen        = Fullscreen::controller()->getFullscreenModes(window);
+    press->layout_fullscreen = Fullscreen::controller()->layoutManagedFS(window);
+    if (!press->floating && press->fullscreen.internal == Fullscreen::FSMODE_NONE)
+        press->tiled_width = window->getWindowMainSurfaceBox().w;
+
+    monitor->changeWorkspace(workspace, true);
+    Pointer::mgr()->warpTo(grab);
+    g_layoutManager->beginDragTarget(window->layoutTarget(), MBIND_MOVE);
+    Pointer::mgr()->warpTo(mouse);
+    const auto target = g_layoutManager->dragController()->target();
+    if (!target || target->window() != window) {
+        if (press->previous && press->previous->m_monitor == monitor)
+            monitor->changeWorkspace(press->previous, true);
+        return false;
     }
 
-    // if (o_workspace != nullptr)
-    //     cursor_monitor->changeWorkspace(o_workspace.lock(), true);
+    press->action = Interaction::Dragging;
+    if (g_layoutManager->dragController()->draggingTiled()) {
+        const auto map_position = [&](Vector2D position) {
+            const auto projected = view->layout->local_ws_unscaled_to_global(
+                position - monitor->m_position, press->workspace);
+            return (projected - press->origin) / view->layout->drag_window_scale() + mouse;
+        };
+        const auto current = map_position(window->positionAnimation()->value());
+        const auto goal    = map_position(window->positionAnimation()->goal());
+        window->positionAnimation()->setValueAndWarp(current);
+        *window->positionAnimation() = goal;
+    } else {
+        g_pInputManager->simulateMouseMovement();
+    }
+    return true;
+}
 
+bool HTManager::cancel_interaction() {
+    if (!press || press->action == Interaction::Consumed ||
+        press->action == Interaction::Completing)
+        return false;
+
+    const auto action = std::exchange(press->action, Interaction::Consumed);
+    if (action != Interaction::Dragging)
+        return true;
+
+    const auto view    = get_view_from_id(press->monitor);
+    const auto monitor = view ? view->get_monitor() : nullptr;
+    const auto window  = press->window.lock();
+    const auto target  = g_layoutManager->dragController()->target();
+    if (window && target && target->window() == window) {
+        const auto mouse = g_pInputManager->getMouseCoordsInternal();
+        const bool can_restore =
+            monitor && window->mapped() && press->source && press->source->m_monitor == monitor;
+        if (can_restore) {
+            if (window->m_workspace != press->source)
+                Desktop::globalWindowController()->moveWindowToWorkspace(window, press->source);
+            Pointer::mgr()->warpTo(
+                view->layout->global_to_local_ws_unscaled(press->origin, press->workspace) +
+                monitor->m_position);
+            target->setPositionGlobal(press->original_box);
+        }
+        g_layoutManager->endDragTarget();
+        if (can_restore && window->mapped()) {
+            if (press->floating && window->isFloating())
+                g_layoutManager->setTargetGeom(press->original_box, window->layoutTarget());
+            if (press->fullscreen.internal != Fullscreen::FSMODE_NONE)
+                Fullscreen::controller()->setFullscreenMode(window, press->fullscreen.internal,
+                                                            press->fullscreen.client,
+                                                            press->layout_fullscreen);
+        }
+        Pointer::mgr()->warpTo(mouse);
+    }
+    if (monitor && press->previous && press->previous->m_monitor == monitor)
+        monitor->changeWorkspace(press->previous, true);
     return true;
 }
 
 bool HTManager::end_window_drag() {
-    const PHLMONITOR cursor_monitor =
-        State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
-    const PHTVIEW cursor_view = get_view_from_monitor(cursor_monitor);
-    if (cursor_monitor == nullptr || cursor_view == nullptr) {
-        change_mouse_bind_mode(MBIND_INVALID);
-        return false;
-    }
-
-    // Required if dragging and dropping from active to inactive
-    if (!cursor_view->active || cursor_view->closing) {
-        change_mouse_bind_mode(MBIND_INVALID);
-        return false;
-    }
-
-    // For linear layout: if dropping on big workspace, just pass on
-    if (!cursor_view->layout->should_manage_mouse()) {
-        change_mouse_bind_mode(MBIND_INVALID);
-        return false;
-    }
-
-    const SP<Layout::ITarget> target = g_layoutManager->dragController()->target();
-    if (target == nullptr)
+    const auto target         = g_layoutManager->dragController()->target();
+    const auto dragged_window = press->window.lock();
+    if (!target || !dragged_window || !dragged_window->mapped() ||
+        target->window() != dragged_window ||
+        g_layoutManager->dragController()->mode() != MBIND_MOVE)
         return false;
 
-    // If not dragging window or drag is not move, then we just let go (supposed to prevent it
-    // from messing up resize on border, but it should be good because above?)
-    const PHLWINDOW dragged_window = target->window();
-    if (dragged_window == nullptr || g_layoutManager->dragController()->mode() != MBIND_MOVE) {
-        change_mouse_bind_mode(MBIND_INVALID);
+    const auto cursor_view    = get_view_from_cursor();
+    const auto cursor_monitor = cursor_view ? cursor_view->get_monitor() : nullptr;
+    if (!cursor_monitor || cursor_monitor->m_activeSpecialWorkspace)
         return false;
+    // Undo the internal source selection before committing a real workspace change.
+    if (const auto source = get_view_from_id(press->monitor); source && press->previous) {
+        if (const auto monitor = source->get_monitor();
+            monitor && press->previous->m_monitor == monitor)
+            monitor->changeWorkspace(press->previous, true);
+    }
+    if (!cursor_view->active || cursor_view->closing ||
+        !cursor_view->layout->should_manage_mouse()) {
+        if (press->unified)
+            return false;
+        // The desktop outside a linear strip accepts a native drop.
+        const auto destination = cursor_monitor->m_activeWorkspace;
+        if (!destination || destination->m_monitor != cursor_monitor)
+            return false;
+        if (dragged_window->m_workspace != destination)
+            Desktop::globalWindowController()->moveWindowToWorkspace(dragged_window, destination);
+        g_layoutManager->endDragTarget();
+        return true;
     }
 
-    const Vector2D    mouse_coords     = g_pInputManager->getMouseCoordsInternal();
-    Vector2D          use_mouse_coords = mouse_coords;
-    const WORKSPACEID workspace_id     = cursor_view->layout->get_ws_id_from_global(mouse_coords);
-    PHLWORKSPACE      cursor_workspace = HT::find_workspace(workspace_id);
-
-    // Release on empty dummy workspace, so create and switch to it
-    if (cursor_workspace == nullptr && workspace_id != WORKSPACE_INVALID) {
-        cursor_workspace = HT::create_workspace(workspace_id, cursor_monitor);
-    } else if (workspace_id == WORKSPACE_INVALID) {
-        cursor_workspace = dragged_window->m_workspace;
-        if (cursor_workspace != nullptr) {
-            // Ensure that the mouse coords are snapped to inside the workspace box itself
-            use_mouse_coords =
-                cursor_view->layout->get_global_ws_box(HT::workspace_id(cursor_workspace))
-                    .closestPoint(use_mouse_coords);
-
-            LOG(Log::DEBUG, "[Hyprtasking] Dragging to invalid position, snapping to last ws {}",
-                HT::workspace_id(cursor_workspace));
-        }
+    const auto mouse_coords     = g_pInputManager->getMouseCoordsInternal();
+    auto       use_mouse_coords = mouse_coords;
+    auto       workspace_id     = cursor_view->layout->get_ws_id_from_global(mouse_coords);
+    if (workspace_id == WORKSPACE_INVALID && !press->unified) {
+        workspace_id    = HT::workspace_id(dragged_window->m_workspace);
+        const auto tile = cursor_view->layout->get_global_ws_box(workspace_id);
+        if (tile.empty())
+            return false;
+        use_mouse_coords = tile.closestPoint(mouse_coords);
     }
-
-    if (cursor_workspace == nullptr) {
-        LOG(Log::DEBUG, "[Hyprtasking] tried to drop on null workspace??");
-        change_mouse_bind_mode(MBIND_INVALID);
+    const auto cursor_workspace = HT::workspace_for_monitor(workspace_id, cursor_monitor, true);
+    if (!cursor_workspace)
         return false;
-    }
 
-    LOG(Log::DEBUG, "[Hyprtasking] trying to drop window on ws {}",
-        HT::workspace_id(cursor_workspace));
-
-    // PHLWORKSPACEREF o_workspace = cursor_monitor->m_activeWorkspace;
-    cursor_monitor->changeWorkspace(cursor_workspace, true);
-
+    cursor_monitor->changeWorkspace(cursor_workspace, false, true, true);
     Desktop::globalWindowController()->moveWindowToWorkspace(dragged_window, cursor_workspace);
     cursor_workspace->ready();
 
@@ -217,14 +278,13 @@ bool HTManager::end_window_drag() {
     // Where the size-preserving preview was drawn, in workspace coordinates, so the re-tile
     // animation starts from what the user saw instead of Hyprland's shrunken float geometry.
     std::optional<CBox> preview_box;
-    if (dragging_tiled && dragged_window == drag_window.lock()) {
+    if (dragging_tiled && press->tiled_width > 0) {
         // Same box the layout renders: scaled about the real cursor, not the snapped drop point.
         const float scale =
             drag_preview_scale(dragged_window, cursor_view->layout->drag_window_scale());
-        const Vector2D    shown_pos         = (drag_pos - mouse_coords) * scale + mouse_coords;
-        const WORKSPACEID drop_workspace_id = HT::workspace_id(cursor_workspace);
-        const Vector2D    shown_local =
-            cursor_view->layout->global_to_local_ws_unscaled(shown_pos, drop_workspace_id);
+        const Vector2D shown_pos   = (drag_pos - mouse_coords) * scale + mouse_coords;
+        const Vector2D shown_local = cursor_view->layout->global_to_local_ws_unscaled(
+            shown_pos, HT::workspace_id(cursor_workspace));
         preview_box = CBox{shown_local + cursor_monitor->m_position,
                            dragged_window->sizeAnimation()->value() *
                                drag_preview_scale(dragged_window, 1.F)};
@@ -237,11 +297,10 @@ bool HTManager::end_window_drag() {
         dragged_window->positionAnimation()->setValueAndWarp(preview_box->pos());
         dragged_window->sizeAnimation()->setValueAndWarp(preview_box->size());
     }
-    change_mouse_bind_mode(MBIND_INVALID);
+    g_layoutManager->endDragTarget();
     Pointer::mgr()->warpTo(mouse_coords);
 
-    // otherwise the window leaves blur (?) artifacts on all
-    // workspaces
+    // The re-tile animation replaces Hyprland's cross-workspace fade.
     dragged_window->presentation()
         .alpha(Desktop::View::WINDOW_ALPHA_MOVE_TO_WORKSPACE)
         ->setValueAndWarp(1.0);
@@ -249,12 +308,7 @@ bool HTManager::end_window_drag() {
         .alpha(Desktop::View::WINDOW_ALPHA_MOVE_FROM_WORKSPACE)
         ->setValueAndWarp(1.0);
 
-    // if (o_workspace != nullptr)
-    //     cursor_monitor->changeWorkspace(o_workspace.lock(), true);
-
-    // Do not return true and cancel the event! Mouse release requires some stuff to be done for
-    // floating windows to be unfocused properly
-    return false;
+    return true;
 }
 
 bool HTManager::exit_to_workspace() {
@@ -262,22 +316,29 @@ bool HTManager::exit_to_workspace() {
     if (cursor_view == nullptr)
         return false;
 
-    if (!cursor_view->active || !cursor_view->layout->should_manage_mouse())
+    if (!cursor_view->active || cursor_view->closing || !cursor_view->layout->should_manage_mouse())
         return false;
 
-    for (PHTVIEW view : views) {
-        if (view == nullptr)
+    const bool close_all = HTConfig::mouseClosesAll();
+    for (const auto& view : views) {
+        if (!view || !view->active || view->closing || (!close_all && view != cursor_view))
             continue;
         view->hide(true);
     }
     return true;
 }
 
-bool HTManager::on_key(IKeyboard::SKeyEvent event) {
-    if (event.state == WL_KEYBOARD_KEY_STATE_RELEASED && jump_pressed_keys.erase(event.keycode) > 0)
+bool HTManager::on_key_press(const IKeyboard::SKeyEvent& event) {
+    const auto keycode = event.keycode;
+    if (keycode == KEY_ESC && cancel_interaction())
         return true;
 
     if (!HTConfig::jumpEnabled())
+        return false;
+
+    // Leave compositor shortcuts available, including the overview toggle.
+    if (g_pInputManager->getModsFromAllKBs() &
+        (Input::HL_MODIFIER_CTRL | Input::HL_MODIFIER_ALT | Input::HL_MODIFIER_META))
         return false;
 
     const PHTVIEW cursor_view = get_view_from_cursor();
@@ -285,33 +346,24 @@ bool HTManager::on_key(IKeyboard::SKeyEvent event) {
         return false;
 
     std::optional<size_t> index;
-    bool                  resolved_keyboard = false;
-    for (const auto& keyboard : g_pInputManager->m_keyboards) {
-        if (keyboard == nullptr || keyboard->m_xkbState == nullptr ||
-            !keyboard->getPressed(event.keycode))
-            continue;
-
-        resolved_keyboard = true;
-        const xkb_keysym_t keysym =
-            xkb_keysym_to_lower(xkb_state_key_get_one_sym(keyboard->m_xkbState, event.keycode + 8));
+    if (const auto keyboard = keyboardForKeyEvent(event); keyboard && keyboard->m_xkbState) {
+        const auto keysym =
+            xkb_keysym_to_lower(xkb_state_key_get_one_sym(keyboard->m_xkbState, keycode + 8));
         if (keysym >= XKB_KEY_1 && keysym <= XKB_KEY_9)
             index = keysym - XKB_KEY_1;
         else if (keysym == XKB_KEY_0)
             index = 9;
         else if (keysym >= XKB_KEY_a && keysym <= XKB_KEY_z)
             index = 10 + keysym - XKB_KEY_a;
-        break;
-    }
-
-    // Physical-key fallback for unusual keyboard implementations without XKB state.
-    if (!resolved_keyboard) {
+    } else {
+        // Physical-key fallback for keyboards without XKB state.
         static constexpr std::array<unsigned int, 36> KEYCODES = {
             KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9, KEY_0, KEY_A, KEY_B,
             KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M, KEY_N,
             KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
         };
         for (size_t i = 0; i < KEYCODES.size(); i++) {
-            if (KEYCODES[i] == event.keycode) {
+            if (KEYCODES[i] == keycode) {
                 index = i;
                 break;
             }
@@ -325,15 +377,12 @@ bool HTManager::on_key(IKeyboard::SKeyEvent event) {
     if (!target.has_value())
         return false;
 
-    // Keep consuming the matching release even if the close animation has finished by then.
-    jump_pressed_keys.insert(event.keycode);
-
     // Act only on the initial press.
-    if (event.state != WL_KEYBOARD_KEY_STATE_PRESSED || cursor_view->closing)
+    if (cursor_view->closing)
         return true;
 
     for (const PHTVIEW& view : views) {
-        if (view == nullptr || !view->active)
+        if (!view || !view->active || view->closing)
             continue;
         if (view == cursor_view)
             view->hide(false, *target);
@@ -343,124 +392,100 @@ bool HTManager::on_key(IKeyboard::SKeyEvent event) {
     return true;
 }
 
-bool HTManager::on_mouse_move() {
-    return false;
-}
-
-bool HTManager::on_mouse_axis(double delta) {
-    const PHTVIEW cursor_view = get_view_from_cursor();
-    if (cursor_view == nullptr)
-        return false;
-
-    return cursor_view->layout->on_mouse_axis(delta);
-}
-
 void HTManager::swipe_start() {
-    swipe_state = HT_SWIPE_NONE;
-    swipe_amt   = 0.0;
+    swipe_end(true);
+    refresh_grid_caches_if_dirty();
+    swipe.action = Swipe::Action::Pending;
 }
 
 bool HTManager::swipe_update(IPointer::SSwipeUpdateEvent e) {
-    const PHLMONITOR cursor_monitor =
-        State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
-    const PHTVIEW cursor_view = get_view_from_monitor(cursor_monitor);
-    if (cursor_view == nullptr)
-        return false;
+    using Action = Swipe::Action;
+    if (swipe.action == Action::Pending && e.delta != Vector2D{}) {
+        // Decide once. A gesture already delivered to Hyprland must stay there.
+        swipe.action       = Action::Idle;
+        const auto view    = get_view_from_cursor();
+        const auto monitor = view ? view->get_monitor() : nullptr;
+        if (!monitor || !monitor->m_activeWorkspace || view->closing || press ||
+            !HTConfig::gesturesEnabled())
+            return false;
 
-    const int ENABLED = HTConfig::gesturesEnabled();
-    if (!ENABLED)
-        return false;
+        if (e.fingers == HTConfig::gesturesOpenFingers()) {
+            swipe.direction = HTConfig::gesturesOpenPositive() ? 1 : -1;
+            if (std::abs(e.delta.y) <= std::abs(e.delta.x) ||
+                (e.delta.y * swipe.direction > 0) != view->active)
+                return false;
 
-    const unsigned int MOVE_FINGERS  = HTConfig::gesturesMoveFingers();
-    const float        OPEN_DISTANCE = HTConfig::positiveOpenDistance();
-    const unsigned int OPEN_FINGERS  = HTConfig::gesturesOpenFingers();
-    const int          OPEN_POSITIVE = HTConfig::gesturesOpenPositive();
+            swipe.action   = Action::Open;
+            swipe.was_open = view->active;
+            swipe.progress = view->active ? 1.0 : 0.0;
+            if (!view->active)
+                view->show();
+            else if (HTConfig::exitOnHovered())
+                swipe.target =
+                    view->layout->get_ws_id_from_global(g_pInputManager->getMouseCoordsInternal());
+        } else if (e.fingers == HTConfig::gesturesMoveFingers() && !view->active &&
+                   view->layout->layout_name() == "grid") {
+            closeWindowOverviewImmediately();
+            swipe.action = Action::Move;
+            // Continue from the visible offset when the previous snap is in flight.
+            if (view->navigating)
+                view->layout->build_overview_layout(HT_VIEW_CLOSED);
+            else
+                view->layout->init_position();
+            view->navigating = true;
+        } else {
+            return false;
+        }
 
-    bool               res             = false;
-    char               swipe_direction = 0;
-    if (std::abs(e.delta.x) > std::abs(e.delta.y)) {
-        swipe_direction = 'h';
-    } else if (std::abs(e.delta.y) > std::abs(e.delta.x)) {
-        swipe_direction = 'v';
+        swipe.view  = view;
+        swipe.token = view->transition.begin();
+        g_pHyprRenderer->damageMonitor(monitor);
+        monitor->scheduleFrame();
     }
 
-    if (e.fingers == OPEN_FINGERS) {
-        if (cursor_view->active || swipe_state == HT_SWIPE_OPEN)
-            res = true;
-
-        const float deltaY = OPEN_POSITIVE ? e.delta.y : -e.delta.y;
-
-        if (swipe_state != HT_SWIPE_OPEN) {
-            if (swipe_direction != 'v' || cursor_view->closing) {
-                return res;
-            } else if (!cursor_view->active && deltaY <= 0) {
-                cursor_view->show();
-                swipe_state = HT_SWIPE_OPEN;
-                swipe_amt   = OPEN_DISTANCE;
-            } else if (cursor_view->active && deltaY > 0) {
-                cursor_view->hide(false);
-                swipe_state = HT_SWIPE_OPEN;
-                swipe_amt   = 0.0;
-            }
-        }
-
-        if (swipe_state == HT_SWIPE_OPEN) {
-            swipe_amt += deltaY;
-            const float swipe_perc = 1.0 - std::clamp(swipe_amt / OPEN_DISTANCE, 0.01f, 1.0f);
-            cursor_view->layout->close_open_lerp(swipe_perc);
-        }
-    } else if (e.fingers == MOVE_FINGERS) {
-        if (swipe_state == HT_SWIPE_MOVE)
-            res = true;
-
-        if (swipe_state != HT_SWIPE_MOVE) {
-            if (cursor_view->active) {
-                return res;
-            } else {
-                closeWindowOverviewImmediately();
-                refresh_grid_caches_if_dirty();
-                swipe_state             = HT_SWIPE_MOVE;
-                cursor_view->navigating = true;
-
-                cursor_view->layout->init_position();
-                // need to schedule frames for monitor, otherwise the screen doesn't re-render
-                g_pHyprRenderer->damageMonitor(cursor_monitor);
-                cursor_monitor->scheduleFrame();
-            }
-        }
-
-        if (swipe_state == HT_SWIPE_MOVE) {
-            cursor_view->layout->on_move_swipe(e.delta);
-        }
+    if (swipe.action == Action::Idle || swipe.action == Action::Pending)
+        return false;
+    const auto view = swipe.view.lock();
+    if (!view || !view->transition.is_current(swipe.token))
+        return true;
+    if (swipe.action == Action::Open) {
+        const auto distance = HTConfig::positiveOpenDistance();
+        swipe.progress =
+            std::clamp(swipe.progress - swipe.direction * e.delta.y / distance, 0., 1.);
+        view->layout->close_open_lerp(swipe.progress);
+    } else {
+        view->layout->on_move_swipe(e.delta);
     }
-    return res;
+    return true;
 }
 
-bool HTManager::swipe_end() {
-    const PHTVIEW cursor_view = get_view_from_cursor();
-    if (cursor_view == nullptr || swipe_state == HT_SWIPE_NONE)
-        return false;
-
-    switch (swipe_state) {
-        case HT_SWIPE_OPEN: {
-            const float OPEN_DISTANCE = HTConfig::positiveOpenDistance();
-            const float swipe_perc    = 1.0 - std::clamp(swipe_amt / OPEN_DISTANCE, 0.01f, 1.0f);
-            if (swipe_perc >= 0.5) {
-                cursor_view->show(false);
-            } else {
-                cursor_view->hide(false);
-            }
-            break;
-        }
-        case HT_SWIPE_MOVE: {
-            const WORKSPACEID ws_id = cursor_view->layout->on_move_swipe_end();
-            cursor_view->move_id(ws_id, false);
-            break;
-        }
-        case HT_SWIPE_NONE: break;
+void HTManager::swipe_end(bool cancelled) {
+    const auto gesture = std::exchange(swipe, {});
+    const auto view    = gesture.view.lock();
+    if (!view || !view->transition.is_current(gesture.token))
+        return;
+    const auto monitor = view->get_monitor();
+    if (!monitor || !monitor->m_activeWorkspace) {
+        view->dismiss();
+        return;
     }
 
-    swipe_state = HT_SWIPE_NONE;
-    swipe_amt   = 0.0;
-    return true;
+    if (gesture.action == Swipe::Action::Open) {
+        if (cancelled ? gesture.was_open : gesture.progress >= 0.5) {
+            view->show(false);
+        } else {
+            // A peek that returns to the desktop must never select a hovered tile.
+            const auto target = gesture.target == WORKSPACE_INVALID ?
+                HT::workspace_id(monitor->m_activeWorkspace) :
+                gesture.target;
+            view->hide(false, target);
+            if (view->active && !view->closing)
+                view->dismiss();
+        }
+    } else if (cancelled || !view->move_id(view->layout->on_move_swipe_end(), false)) {
+        view->navigating = false;
+        view->layout->init_position();
+        g_pHyprRenderer->damageMonitor(monitor);
+        monitor->scheduleFrame();
+    }
 }

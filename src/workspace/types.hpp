@@ -6,6 +6,7 @@
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/shared/workspace/WorkspaceRule.hpp>
+#include <hyprland/src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
@@ -59,6 +60,22 @@ namespace HT {
         return State::workspaceState()->createNumbered(
             Workspace::SWorkspaceNumberedID{static_cast<Workspace::WorkspaceIDContainer>(id)},
             monitor);
+    }
+
+    inline PHLWORKSPACE workspace_for_monitor(WORKSPACEID id, const PHLMONITOR& monitor,
+                                              bool create = false) {
+        if (!monitor || !valid_workspace_id(id))
+            return nullptr;
+
+        auto workspace = find_workspace(id);
+        if (!workspace && create) {
+            // createNumbered honors monitor bindings even when given another monitor.
+            const auto bound = Config::workspaceRuleMgr()->getBoundMonitorForWS(std::to_string(id));
+            if (bound && bound != monitor)
+                return nullptr;
+            workspace = create_workspace(id, monitor);
+        }
+        return workspace && workspace->m_monitor == monitor ? workspace : nullptr;
     }
 
     // Numbered workspace a rule targets, or WORKSPACE_INVALID for selectors and named rules.

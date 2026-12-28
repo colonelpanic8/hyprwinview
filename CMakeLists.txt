@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.27)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" HYPRWINVIEW_VERSION LIMIT_COUNT 1)
 
 project(hyprwinview
-    DESCRIPTION "A window overview plugin for Hyprland"
+    DESCRIPTION "Window and workspace overviews for Hyprland"
     VERSION ${HYPRWINVIEW_VERSION}
     LANGUAGES CXX
 )

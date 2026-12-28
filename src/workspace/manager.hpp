@@ -1,38 +1,19 @@
 #pragma once
 
+#include <array>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/devices/IKeyboard.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
+#include <hyprland/src/managers/fullscreen/FullscreenTypes.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
-#include <hyprland/src/render/Texture.hpp>
-#include <cstdint>
-#include <functional>
-#include <unordered_map>
-#include <unordered_set>
+#include <memory>
+#include <optional>
+#include <vector>
 
 #include "overview.hpp"
 
-struct HTJumpLabelKey {
-    char    label     = 0;
-    int     font_size = 0;
-    int64_t color     = 0;
-
-    bool    operator==(const HTJumpLabelKey&) const = default;
-};
-
-struct HTJumpLabelKeyHash {
-    size_t operator()(const HTJumpLabelKey& key) const noexcept {
-        size_t h = std::hash<char>{}(key.label);
-        h ^= std::hash<int>{}(key.font_size) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        h ^= std::hash<int64_t>{}(key.color) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        return h;
-    }
-};
-
 class HTManager {
   public:
-    HTManager();
-
     std::vector<PHTVIEW> views;
 
     PHTVIEW              get_view_from_monitor(PHLMONITOR pMonitor);
@@ -41,53 +22,84 @@ class HTManager {
 
     PHLWINDOW            get_window_from_cursor(bool return_focused = true);
 
-    void                 reset();
+    void                 register_monitors();
 
     void                 show_all_views();
     void                 hide_all_views();
-    void                 hide_all_views_immediately();
     void                 show_cursor_view();
 
-    void                 register_monitors();
-    void                 refresh_all_grid_caches(bool enforce_rules = true);
     void                 mark_grid_caches_dirty();
-    void                 refresh_grid_caches_if_dirty(bool enforce_rules = true);
+    void                 refresh_grid_caches_if_dirty();
+    void                 refresh_all_grid_caches();
     void                 remove_view_for_monitor_id(MONITORID mid);
 
-    // Begins or ends a window drag like Hyprland's mouse binds.
-    void change_mouse_bind_mode(eMouseBindMode mode);
-    bool start_window_drag();
-    bool end_window_drag();
-    bool exit_to_workspace();
-    bool on_key(IKeyboard::SKeyEvent event);
-    bool on_mouse_move();
-    bool on_mouse_axis(double delta);
+    bool                 press_button(uint32_t button);
+    void                 release_button(uint32_t button, bool cancelled);
+    bool                 cancel_interaction();
+    void                 dismiss_all();
+    bool                 exit_to_workspace();
+    bool                 on_key_press(const IKeyboard::SKeyEvent& event);
+    bool                 on_mouse_move();
+    PHLWINDOW            dragged_window() const;
     // Hyprland shrinks a tiled window when it floats it for a drag; scale the drag preview so
     // it keeps the width the window had before the drag began.
     float drag_preview_scale(PHLWINDOW window, float layout_scale);
 
-    enum swipe_state_t {
-        HT_SWIPE_OPEN,
-        HT_SWIPE_MOVE,
-        HT_SWIPE_NONE,
-    };
+    void  swipe_start();
+    bool  swipe_update(IPointer::SSwipeUpdateEvent e);
+    void  swipe_end(bool cancelled);
 
-    swipe_state_t                swipe_state;
-    float                        swipe_amt;
-    std::unordered_set<uint32_t> jump_pressed_keys;
-    void                         swipe_start();
-    bool                         swipe_update(IPointer::SSwipeUpdateEvent e);
-    bool                         swipe_end();
-
-    bool                         has_active_view();
-    bool                         cursor_view_active();
-
-    // Rasterized jump labels, owned here so the GL textures are released at plugin exit.
-    std::unordered_map<HTJumpLabelKey, SP<Render::ITexture>, HTJumpLabelKeyHash>
-        jump_label_textures;
+    bool  has_active_view();
+    bool  cursor_view_active();
 
   private:
-    bool         grid_caches_dirty = false;
-    PHLWINDOWREF drag_window;
-    Vector2D     drag_window_size;
+    struct Swipe {
+        enum class Action {
+            Idle,
+            Pending,
+            Open,
+            Move
+        };
+        Action      action = Action::Idle;
+        PHTVIEWREF  view;
+        uint64_t    token     = 0;
+        double      progress  = 0;
+        double      direction = 1;
+        bool        was_open  = false;
+        WORKSPACEID target    = WORKSPACE_INVALID;
+    } swipe;
+
+    bool               grid_caches_dirty = true;
+    std::array<int, 3> grid_dimensions{};
+    enum class Interaction {
+        Pending,
+        Dragging,
+        Completing,
+        Consumed
+    };
+
+    struct MousePress {
+        unsigned int                button    = 0;
+        Interaction                 action    = Interaction::Consumed;
+        MONITORID                   monitor   = MONITOR_INVALID;
+        WORKSPACEID                 workspace = WORKSPACE_INVALID;
+        Vector2D                    origin;
+        double                      threshold = 0;
+        bool                        unified   = false;
+        PHLWINDOWREF                window;
+        PHLWORKSPACE                previous;
+        PHLWORKSPACE                source;
+        CBox                        original_box;
+        Fullscreen::SFullscreenMode fullscreen;
+        bool                        layout_fullscreen = false;
+        bool                        floating          = false;
+        double                      tiled_width       = 0;
+    };
+
+    std::optional<MousePress> press;
+
+    bool                      start_window_drag();
+    bool                      end_window_drag();
 };
+
+inline std::unique_ptr<HTManager> ht_manager;

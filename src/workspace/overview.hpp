@@ -12,13 +12,12 @@
 #include "layout/layout_base.hpp"
 #include "limits.hpp"
 
-typedef long VIEWID;
-
 class HTView {
   public:
-    bool closing;
-    bool active;
-    bool navigating;
+    bool            closing;
+    bool            active;
+    bool            navigating;
+    HT::CTransition transition;
 
     HTView(MONITORID in_monitor_id);
 
@@ -28,20 +27,16 @@ class HTView {
 
     SP<HTLayoutBase> layout;
 
-    // Invalidates end callbacks left on the layout's animation variables by earlier
-    // show/hide/move transitions.
-    HT::CTransition transition;
+    void             do_exit_behavior(bool exit_on_mouse);
+    void             warp_window(Config::INTEGER warp, PHLWINDOW window);
 
-    void            do_exit_behavior(bool exit_on_mouse);
-    void            warp_window(Config::INTEGER warp, PHLWINDOW window);
+    PHLMONITOR       get_monitor();
 
-    PHLMONITOR      get_monitor();
-
-    void            show(bool recalculate = true);
+    void             show(bool recalculate = true);
+    void             dismiss();
     void hide(bool exit_on_mouse, std::optional<WORKSPACEID> target_workspace = std::nullopt);
-    void hideImmediately();
 
-    void move_id(WORKSPACEID ws_id, bool move_window);
+    bool move_id(WORKSPACEID ws_id, bool move_window);
     // arg is up, down, left, right;
     void move(std::string arg, bool move_window);
 };

@@ -5,7 +5,6 @@
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
-#include <hyprland/src/animation/WorkspaceAnimationController.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
@@ -14,64 +13,15 @@
 #include <hyprland/src/desktop/view/window/WindowEffectsController.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprutils/math/Vector2D.hpp>
+#include <hyprutils/utils/ScopeGuard.hpp>
 
 #include "globals.hpp"
-#include "src/helpers/time/Time.hpp"
+#include "pass/pass_element.hpp"
 #include "types.hpp"
 
 using namespace Render;
 
-namespace {
-    class COverviewRenderContextPassElement : public IPassElement {
-      public:
-        COverviewRenderContextPassElement(bool active, std::optional<CBox> clip, float alpha) :
-            active(active), clip(std::move(clip)), alpha(alpha) {}
-
-        std::vector<UP<IPassElement>> draw(CRenderContext&) override {
-            overview_scaled_render = active;
-            overview_scaled_clip   = active ? clip : std::nullopt;
-            overview_scaled_alpha  = active ? alpha : 1.F;
-            return {};
-        }
-
-        bool needsLiveBlur(CRenderContext&) override {
-            return false;
-        }
-
-        bool needsPrecomputeBlur(CRenderContext&) override {
-            return false;
-        }
-
-        bool undiscardable(CRenderContext&) override {
-            return true;
-        }
-
-        bool disableSimplification(CRenderContext&) override {
-            return true;
-        }
-
-        const char* passName() override {
-            return "COverviewRenderContextPassElement";
-        }
-
-        ePassElementType type() override {
-            return EK_CUSTOM;
-        }
-
-      private:
-        bool                active = false;
-        std::optional<CBox> clip;
-        float               alpha = 1.F;
-    };
-
-    void addOverviewRenderContext(CRenderContext& ctx, bool active,
-                                  std::optional<CBox> clip = std::nullopt, float alpha = 1.F) {
-        IHyprRenderer::addPassElement(
-            ctx, makeUnique<COverviewRenderContextPassElement>(active, std::move(clip), alpha));
-    }
-}
-
-// Note: box is relative to (0, 0), not monitor
+// Window boxes are in global logical coordinates.
 void render_window_at_box(CRenderContext& ctx, PHLWINDOW window, PHLMONITOR monitor,
                           const Time::steady_tp& time, CBox box, float alpha) {
     if (!window || !window->mapped() || !monitor || box.empty())
@@ -98,7 +48,7 @@ void render_window_at_box(CRenderContext& ctx, PHLWINDOW window, PHLMONITOR moni
     const Vector2D transform = (box.pos() / scale - presentation.floatingOffset) * monitor->m_scale;
 
     const CBox     clip = CBox{box.pos(), box.size()}.scale(monitor->m_scale).round();
-    addOverviewRenderContext(ctx, true, clip, alpha);
+    IHyprRenderer::addPassElement(ctx, makeUnique<HTPassElement>(true, clip, alpha));
 
     SRenderModifData data{};
     data.modifs.push_back({SRenderModifData::eRenderModifType::RMOD_TYPE_TRANSLATE, transform});
@@ -112,40 +62,67 @@ void render_window_at_box(CRenderContext& ctx, PHLWINDOW window, PHLMONITOR moni
     IHyprRenderer::addPassElement(ctx,
                                   makeUnique<CRendererHintsPassElement>(
                                       CRendererHintsPassElement::SData{SRenderModifData{}}));
-    addOverviewRenderContext(ctx, false);
+    IHyprRenderer::addPassElement(ctx, makeUnique<HTPassElement>());
 }
 
-void render_workspace_at_box(CRenderContext& ctx, PHLMONITOR monitor, PHLWORKSPACE workspace,
-                             const Time::steady_tp& time, CBox box) {
+void render_drag_preview(CRenderContext& ctx, PHLMONITOR monitor, const Time::steady_tp& time) {
+    const auto window = ht_manager->dragged_window();
+    if (!window || !window->mapped() || !monitor || window->sizeAnimation()->value().x <= 0)
+        return;
+    const auto view = ht_manager->get_view_from_cursor();
+    if (!view)
+        return;
+
+    const auto mouse = g_pInputManager->getMouseCoordsInternal();
+    const auto preview_scale =
+        ht_manager->drag_preview_scale(window, view->layout->drag_window_scale());
+    CBox box =
+        window->getWindowMainSurfaceBox().translate(-mouse).scale(preview_scale).translate(mouse);
+    if (box.intersection(monitor->logicalBox()).empty())
+        return;
+
+    g_pHyprRenderer->damageWindow(window);
+    render_window_at_box(ctx, window, monitor, time, box);
+}
+
+void HTLayoutBase::render_workspace_at_box(CRenderContext& ctx, PHLMONITOR monitor,
+                                           PHLWORKSPACE workspace, const Time::steady_tp& time,
+                                           CBox box) {
     if (!monitor || box.empty() || monitor->m_transformedSize.x <= 0)
         return;
-    // A stale slot can name a workspace another monitor now owns; swapping it in here
-    // would rewrite that monitor's live workspace state.
-    if (workspace != nullptr && workspace->m_monitor != monitor)
-        workspace = nullptr;
+    if (workspace && workspace->m_monitor != monitor)
+        workspace.reset();
 
-    // renderWorkspace derives scale = box.w / transformedSize and translate = box.pos, and
-    // applies the translate BEFORE the scale, so pre-divide the position by the scale.
+    // Hyprland 0.57 expects output-oriented pixels and scales after translating.
     const float ws_scale   = box.w / monitor->m_transformedSize.x;
     CBox        render_box = {box.pos() / ws_scale, box.size()};
 
-    // Hyprland only fully renders the monitor's active workspace, so make this one
-    // active+visible while we render it. The caller restores the original active ws.
-    if (workspace != nullptr) {
-        monitor->m_activeWorkspace = workspace;
-        Animation::Workspace::startAnimation(workspace, Animation::Workspace::ANIMATION_TYPE_IN,
-                                             false, true);
+    // Give renderWorkspace a stationary, visible tile. Never warp a live animation,
+    // which would discard its target and run any pending completion callback.
+    const auto original      = monitor->m_activeWorkspace;
+    const bool visible       = workspace && workspace->visible();
+    const bool forced        = workspace && workspace->m_forceRendering;
+    const bool previous_tile = std::exchange(rendering_workspace_tile, true);
+    if (workspace) {
+        std::swap(workspace->m_renderOffset, preview_offset);
+        std::swap(workspace->m_alpha, preview_alpha);
+        workspace->m_forceRendering = false;
         workspace->setVisible(true);
+        monitor->m_activeWorkspace = workspace;
     }
+    Hyprutils::Utils::CScopeGuard restore([&] {
+        if (workspace) {
+            monitor->m_activeWorkspace = original;
+            workspace->setVisible(visible);
+            workspace->m_forceRendering = forced;
+            std::swap(workspace->m_alpha, preview_alpha);
+            std::swap(workspace->m_renderOffset, preview_offset);
+        }
+        rendering_workspace_tile = previous_tile;
+    });
 
-    addOverviewRenderContext(ctx, true);
-    ((render_workspace_t)(render_workspace_hook->m_original))(g_pHyprRenderer.get(), ctx, monitor,
-                                                              workspace, time, render_box);
-    addOverviewRenderContext(ctx, false);
-
-    if (workspace != nullptr) {
-        Animation::Workspace::startAnimation(workspace, Animation::Workspace::ANIMATION_TYPE_OUT,
-                                             false, true);
-        workspace->setVisible(false);
-    }
+    IHyprRenderer::addPassElement(ctx, makeUnique<HTPassElement>(true));
+    ((render_workspace_t)render_workspace_hook->m_original)(g_pHyprRenderer.get(), ctx, monitor,
+                                                            workspace, time, render_box);
+    IHyprRenderer::addPassElement(ctx, makeUnique<HTPassElement>());
 }
