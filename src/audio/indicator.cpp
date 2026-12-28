@@ -179,11 +179,16 @@ namespace {
             if (pipewire.streams().empty())
                 return;
 
+            const auto& WINDOWS = Desktop::windowState()->windows();
+            if (WINDOWS.empty())
+                return;
+
             Audio::SSnapshot snapshot{.streams  = pipewire.streams(),
                                       .sessions = mpris.sessions(),
                                       .windows  = {},
                                       .parentOf = Audio::parentPid};
-            for (const auto& window : Desktop::windowState()->windows()) {
+            snapshot.windows.reserve(WINDOWS.size());
+            for (const auto& window : WINDOWS) {
                 if (!window || !window->mapped())
                     continue;
                 const auto&             backend = window->backend();
@@ -201,6 +206,8 @@ namespace {
                                             .title        = META.title(),
                                             .x11Xid       = xid});
             }
+            if (snapshot.windows.empty())
+                return;
             indicators = Audio::indicatorsByWindow(Audio::attribute(snapshot, g_rules.active()));
         }
 
@@ -231,12 +238,21 @@ namespace {
         double pulseRadius    = 0.0;
     };
 
+    struct SBadgeConfig {
+        bool            left    = false;
+        bool            bottom  = false;
+        Config::INTEGER size    = 0;
+        uint64_t        color   = 0;
+        bool            animate = true;
+    };
+
     constexpr double                 MAX_BADGE_SCALE        = 1.22;
     constexpr double                 PULSE_RING_GRID_RADIUS = 10.2;
 
     std::unique_ptr<CAudioIndicator> g_indicator;
     using BadgeKey = std::tuple<int, Audio::eIndicator, uint64_t>;
     std::map<BadgeKey, SBadgeTextures> g_badges;
+    SBadgeConfig                       g_badgeConfig;
 
     template <typename Draw>
     SP<Render::ITexture> renderCairoTexture(int sizePx, Draw&& draw) {
@@ -380,10 +396,29 @@ namespace {
     CHyprSignalListener g_propsRefreshed;
 
     void                syncIndicator() {
+        const auto POSITION = Winview::lowercase(
+            Winview::configStringOr(WinviewConfig::PAUDIOICONPOSITION(), "top right"));
+        const SBadgeConfig NEXT{
+                           .left    = POSITION.contains("left"),
+                           .bottom  = POSITION.contains("bottom"),
+                           .size    = *WinviewConfig::PAUDIOICONSIZE(),
+                           .color   = static_cast<uint64_t>(*WinviewConfig::PAUDIOICONCOLOR()),
+                           .animate = *WinviewConfig::PAUDIOICONANIMATE() != 0,
+        };
+
         if (*WinviewConfig::PSHOWAUDIOICON() == 0) {
             g_indicator.reset();
             g_badges.clear();
-        } else if (!g_indicator)
+            g_badgeConfig = NEXT;
+            return;
+        }
+
+        if (NEXT.size != g_badgeConfig.size || NEXT.color != g_badgeConfig.color ||
+            NEXT.animate != g_badgeConfig.animate)
+            g_badges.clear();
+        g_badgeConfig = NEXT;
+
+        if (!g_indicator)
             g_indicator = std::make_unique<CAudioIndicator>();
     }
 
@@ -405,12 +440,10 @@ namespace {
 
     // The badge sits in a corner of the tile, inset by `marginPx`.
     CBox badgeBox(const CBox& tilePx, int sizePx, const Vector2D& marginPx) {
-        const auto POSITION = Winview::lowercase(
-            Winview::configStringOr(WinviewConfig::PAUDIOICONPOSITION(), "top right"));
-        const double X = POSITION.contains("left") ? tilePx.x + marginPx.x :
-                                                     tilePx.x + tilePx.w - sizePx - marginPx.x;
-        const double Y = POSITION.contains("bottom") ? tilePx.y + tilePx.h - sizePx - marginPx.y :
-                                                       tilePx.y + marginPx.y;
+        const double X =
+            g_badgeConfig.left ? tilePx.x + marginPx.x : tilePx.x + tilePx.w - sizePx - marginPx.x;
+        const double Y = g_badgeConfig.bottom ? tilePx.y + tilePx.h - sizePx - marginPx.y :
+                                                tilePx.y + marginPx.y;
         return CBox{X, Y, static_cast<double>(sizePx), static_cast<double>(sizePx)}.round();
     }
 }
@@ -434,6 +467,7 @@ void Winview::shutdownAudioIndicator() {
     g_propsRefreshed.reset();
     g_indicator.reset();
     g_badges.clear();
+    g_badgeConfig = {};
 }
 
 void Winview::drawAudioBadge(Render::CRenderContext& ctx, const PHLMONITOR& monitor,
@@ -446,9 +480,9 @@ void Winview::drawAudioBadge(Render::CRenderContext& ctx, const PHLMONITOR& moni
         return;
 
     const double SCALE     = monitor->m_scale;
-    const int    SIZE      = std::max(1, scaledPx(*WinviewConfig::PAUDIOICONSIZE(), SCALE));
-    const auto   COLOR     = static_cast<uint64_t>(*WinviewConfig::PAUDIOICONCOLOR());
-    const bool   ANIMATE   = *WinviewConfig::PAUDIOICONANIMATE() != 0;
+    const int    SIZE      = std::max(1, scaledPx(g_badgeConfig.size, SCALE));
+    const auto   COLOR     = g_badgeConfig.color;
+    const bool   ANIMATE   = g_badgeConfig.animate;
     const int TEXTURE_SIZE = ANIMATE ? static_cast<int>(std::ceil(SIZE * MAX_BADGE_SCALE)) : SIZE;
     auto&     layers       = g_badges[{TEXTURE_SIZE, INDICATOR, COLOR}];
     if (!layers.base)

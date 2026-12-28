@@ -6,18 +6,12 @@
 #include <cstddef>
 #include <utility>
 
+#include "../strings.hpp"
+
 namespace Audio {
     namespace {
         constexpr std::size_t MIN_NEEDLE_LENGTH = 6;
         constexpr int         MAX_PARENT_HOPS   = 64;
-
-        std::string           lower(std::string_view text) {
-            std::string result(text);
-            std::ranges::transform(result, result.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            return result;
-        }
 
         // ASCII casefold with whitespace runs collapsed to one space and trimmed.
         std::string normalized(std::string_view text) {
@@ -40,6 +34,16 @@ namespace Audio {
         struct SIndex {
             const SSnapshot&                                  snapshot;
             std::unordered_map<Pid, std::vector<std::size_t>> windowsByPid;
+            std::unordered_map<Pid, std::optional<Pid>>       parentCache;
+
+            std::optional<Pid>                                parentOf(Pid pid) {
+                if (!snapshot.parentOf)
+                    return std::nullopt;
+                const auto [IT, INSERTED] = parentCache.try_emplace(pid);
+                if (INSERTED)
+                    IT->second = snapshot.parentOf(pid);
+                return IT->second;
+            }
         };
 
         struct SStreamEvidence {
@@ -49,12 +53,12 @@ namespace Audio {
 
         using Candidates = std::vector<std::size_t>;
 
-        std::vector<Pid> lineageOf(Pid pid, const SSnapshot& snapshot) {
+        std::vector<Pid> lineageOf(Pid pid, SIndex& index) {
             std::vector<Pid> lineage;
             while (pid > 1 && lineage.size() < MAX_PARENT_HOPS &&
                    std::ranges::find(lineage, pid) == lineage.end()) {
                 lineage.push_back(pid);
-                const auto PARENT = snapshot.parentOf ? snapshot.parentOf(pid) : std::nullopt;
+                const auto PARENT = index.parentOf(pid);
                 if (!PARENT)
                     break;
                 pid = *PARENT;
@@ -87,14 +91,14 @@ namespace Audio {
             for (const auto& id :
                  {evidence.stream.appId, evidence.stream.binary, evidence.stream.appName}) {
                 if (!id.empty())
-                    ids.push_back(lower(id));
+                    ids.push_back(Winview::lowercase(id));
             }
 
             Candidates  candidates;
             const auto& WINDOWS = index.snapshot.windows;
             for (std::size_t i = 0; i < WINDOWS.size(); ++i) {
-                const auto CLS     = lower(WINDOWS[i].cls);
-                const auto INITIAL = lower(WINDOWS[i].initialClass);
+                const auto CLS     = Winview::lowercase(WINDOWS[i].cls);
+                const auto INITIAL = Winview::lowercase(WINDOWS[i].initialClass);
                 if (std::ranges::any_of(ids, [&](const auto& id) {
                         return (!CLS.empty() && id == CLS) || (!INITIAL.empty() && id == INITIAL);
                     }))
@@ -224,7 +228,8 @@ namespace Audio {
             std::vector<std::pair<std::string, std::size_t>> counts;
             for (const auto I : candidates) {
                 const auto& WINDOW = index.snapshot.windows[I];
-                for (const auto& cls : {lower(WINDOW.cls), lower(WINDOW.initialClass)}) {
+                for (const auto& cls :
+                     {Winview::lowercase(WINDOW.cls), Winview::lowercase(WINDOW.initialClass)}) {
                     if (!rules.apps.contains(cls))
                         continue;
                     auto it =
@@ -250,10 +255,9 @@ namespace Audio {
             return keys;
         }
 
-        SAttribution attributeStream(const SIndex& index, const SStream& stream,
-                                     const SRules& rules) {
+        SAttribution attributeStream(SIndex& index, const SStream& stream, const SRules& rules) {
             SAttribution          result{.streamId = stream.id};
-            const SStreamEvidence EVIDENCE{stream, lineageOf(stream.pid, index.snapshot)};
+            const SStreamEvidence EVIDENCE{stream, lineageOf(stream.pid, index)};
 
             Candidates            candidates;
             for (const auto& strategy : OWNER_STRATEGIES) {

@@ -347,6 +347,27 @@ static void testPwaMixedClasses() {
            "PWA title match did not narrow to the PWA window");
 }
 
+static void testParentLookupMemoized() {
+    auto                                snapshot = chromeSnapshot();
+    std::unordered_map<Audio::Pid, int> calls;
+    auto                                originalParentOf = snapshot.parentOf;
+    snapshot.parentOf                                    = [&](Audio::Pid pid) {
+        ++calls[pid];
+        return originalParentOf(pid);
+    };
+    auto second = snapshot.streams.front();
+    second.id   = 92;
+    auto third  = snapshot.streams.front();
+    third.id    = 93;
+    snapshot.streams.push_back(second);
+    snapshot.streams.push_back(third);
+
+    const auto ATTRIBUTIONS = Audio::attribute(snapshot, {});
+    expect(ATTRIBUTIONS.size() == 3, "three streams did not produce three attributions");
+    expect(calls[CHROME_AUDIO] == 1 && calls[CHROME_BROWSER] == 1,
+           "parentOf was not memoized across streams sharing a process tree");
+}
+
 static void testStrongestIndicatorWins() {
     const std::vector<Audio::SAttribution> ATTRIBUTIONS = {
         {.streamId = 1, .windows = {1, 2}, .indicator = eIndicator::App},
@@ -371,6 +392,7 @@ int main() {
     testIgnore();
     testRuleMergePrecedence();
     testPwaMixedClasses();
+    testParentLookupMemoized();
     testStrongestIndicatorWins();
     std::cout << "Audio attribution tests passed\n";
 }
