@@ -117,7 +117,7 @@ void render_window_at_box(CRenderContext& ctx, PHLWINDOW window, PHLMONITOR moni
 
 void render_workspace_at_box(CRenderContext& ctx, PHLMONITOR monitor, PHLWORKSPACE workspace,
                              const Time::steady_tp& time, CBox box) {
-    if (!monitor)
+    if (!monitor || box.empty() || monitor->m_transformedSize.x <= 0)
         return;
     // A stale slot can name a workspace another monitor now owns; swapping it in here
     // would rewrite that monitor's live workspace state.

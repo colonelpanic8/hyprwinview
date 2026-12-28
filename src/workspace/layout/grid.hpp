@@ -24,6 +24,24 @@ class HTLayoutGrid final : public HTLayoutBase {
 
     static long long                            pack_slot(int layer, int x, int y);
 
+    struct SGridMetrics {
+        bool     valid = false;
+        int      rows  = 0;
+        int      cols  = 0;
+        Vector2D gaps;
+        Vector2D start_offset;
+        Vector2D use_offset;
+        Vector2D ws_sz;
+
+        CBox     box_for(int x, int y) const {
+            if (!valid)
+                return {};
+            return CBox{Vector2D{x, y} * (ws_sz + gaps) + gaps + use_offset + start_offset, ws_sz};
+        }
+    };
+
+    SGridMetrics compute_grid_metrics(const PHLMONITOR& monitor, HTViewStage stage) const;
+
   public:
     HTLayoutGrid(VIEWID view_id);
     virtual ~HTLayoutGrid() = default;

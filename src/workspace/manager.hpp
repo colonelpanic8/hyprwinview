@@ -5,11 +5,29 @@
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/render/Texture.hpp>
-#include <string>
+#include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "overview.hpp"
+
+struct HTJumpLabelKey {
+    char    label     = 0;
+    int     font_size = 0;
+    int64_t color     = 0;
+
+    bool    operator==(const HTJumpLabelKey&) const = default;
+};
+
+struct HTJumpLabelKeyHash {
+    size_t operator()(const HTJumpLabelKey& key) const noexcept {
+        size_t h = std::hash<char>{}(key.label);
+        h ^= std::hash<int>{}(key.font_size) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        h ^= std::hash<int64_t>{}(key.color) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        return h;
+    }
+};
 
 class HTManager {
   public:
@@ -65,7 +83,8 @@ class HTManager {
     bool                         cursor_view_active();
 
     // Rasterized jump labels, owned here so the GL textures are released at plugin exit.
-    std::unordered_map<std::string, SP<Render::ITexture>> jump_label_textures;
+    std::unordered_map<HTJumpLabelKey, SP<Render::ITexture>, HTJumpLabelKeyHash>
+        jump_label_textures;
 
   private:
     bool         grid_caches_dirty = false;

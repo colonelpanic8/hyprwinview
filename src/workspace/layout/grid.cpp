@@ -63,9 +63,9 @@ void HTLayoutGrid::refresh_workspace_cache(
     if (monitor == nullptr)
         return;
 
-    const int  ROWS   = HTConfig::positive_int("grid:rows");
-    const int  COLS   = HTConfig::positive_int("grid:cols");
-    const int  LAYERS = HTConfig::positive_int("grid:layers");
+    const int  ROWS   = HTConfig::positiveGridRows();
+    const int  COLS   = HTConfig::positiveGridCols();
+    const int  LAYERS = HTConfig::positiveGridLayers();
 
     const auto prior = ws_slot_cache;
 
@@ -89,10 +89,7 @@ void HTLayoutGrid::refresh_workspace_cache(
     };
 
     auto find_slot_index = [&](const HTGridSlot& s) -> long long {
-        for (size_t i = 0; i < slots.size(); i++)
-            if (slots[i].layer == s.layer && slots[i].x == s.x && slots[i].y == s.y)
-                return (long long)i;
-        return -1;
+        return HT::grid_slot_index(s.layer, s.x, s.y, LAYERS, ROWS, COLS);
     };
 
     auto next_free_slot = [&](size_t& cursor) -> long long {
@@ -223,9 +220,9 @@ std::string HTLayoutGrid::layout_name() {
 }
 
 WORKSPACEID HTLayoutGrid::get_ws_id_in_direction(int x, int y, std::string& direction) {
-    const int LOOP = HTConfig::value<Config::INTEGER>("grid:loop");
-    const int ROWS = HTConfig::positive_int("grid:rows");
-    const int COLS = HTConfig::positive_int("grid:cols");
+    const int LOOP = HTConfig::gridLoop();
+    const int ROWS = HTConfig::positiveGridRows();
+    const int COLS = HTConfig::positiveGridCols();
 
     if (direction == "up") {
         y--;
@@ -251,13 +248,12 @@ void HTLayoutGrid::on_move_swipe(Vector2D delta) {
     if (monitor == nullptr)
         return;
 
-    const float MOVE_DISTANCE = HTConfig::positive_float("gestures:move_distance");
-    const int   ROWS          = HTConfig::positive_int("grid:rows");
-    const int   COLS          = HTConfig::positive_int("grid:cols");
-    const CBox  min_ws        = calculate_ws_box(0, 0, HT_VIEW_CLOSED);
-    const CBox  max_ws        = calculate_ws_box(COLS - 1, ROWS - 1, HT_VIEW_CLOSED);
+    const float        MOVE_DISTANCE = HTConfig::positiveMoveDistance();
+    const SGridMetrics metrics       = compute_grid_metrics(monitor, HT_VIEW_CLOSED);
+    const CBox         min_ws        = metrics.box_for(0, 0);
+    const CBox         max_ws        = metrics.box_for(metrics.cols - 1, metrics.rows - 1);
 
-    Vector2D    new_offset = offset->value() + delta / MOVE_DISTANCE * max_ws.w;
+    Vector2D           new_offset = offset->value() + delta / MOVE_DISTANCE * max_ws.w;
     new_offset = new_offset.clamp(Vector2D{-max_ws.x, -max_ws.y}, Vector2D{-min_ws.x, -min_ws.y});
 
     offset->resetAllCallbacks();
@@ -425,81 +421,81 @@ void HTLayoutGrid::init_position() {
     scale->setValueAndWarp(1.f);
 }
 
-CBox HTLayoutGrid::calculate_ws_box(int x, int y, HTViewStage stage) {
-    const PHLMONITOR monitor = get_monitor();
+HTLayoutGrid::SGridMetrics HTLayoutGrid::compute_grid_metrics(const PHLMONITOR& monitor,
+                                                              HTViewStage       stage) const {
+    SGridMetrics m;
     if (monitor == nullptr)
-        return {};
+        return m;
+
+    m.rows = HTConfig::positiveGridRows();
+    m.cols = HTConfig::positiveGridCols();
 
     // Monitor may not have its final size yet during connect/reconnect
     if (monitor->m_transformedSize.x < 1 || monitor->m_transformedSize.y < 1)
-        return {};
+        return m;
 
-    const int ROWS = HTConfig::positive_int("grid:rows");
-    const int COLS = HTConfig::positive_int("grid:cols");
-    const int GAPS_USE_ASPECT_RATIO =
-        HTConfig::value<Config::INTEGER>("grid:gaps_use_aspect_ratio");
-    const float    GAP_SIZE = HTConfig::value<Config::FLOAT>("gap_size") * monitor->m_scale;
-    const Vector2D gaps     = {GAP_SIZE,
-                           GAPS_USE_ASPECT_RATIO ? GAP_SIZE * monitor->m_transformedSize.y /
-                                   monitor->m_transformedSize.x :
-                                                       GAP_SIZE};
+    const bool  gaps_use_aspect_ratio = HTConfig::gridGapsUseAspectRatio() != 0;
+    const float gap_size              = HTConfig::gapSize() * monitor->m_scale;
+    m.gaps                            = {
+        gap_size,
+        gaps_use_aspect_ratio ?
+                                       gap_size * monitor->m_transformedSize.y / monitor->m_transformedSize.x :
+                                       gap_size,
+    };
 
-    if (GAP_SIZE > std::min(monitor->m_transformedSize.x, monitor->m_transformedSize.y) ||
-        GAP_SIZE < 0)
-        return {};
+    if (gap_size > std::min(monitor->m_transformedSize.x, monitor->m_transformedSize.y) ||
+        gap_size < 0)
+        return m;
 
-    double       render_x   = (monitor->m_transformedSize.x - gaps.x * (COLS + 1)) / COLS;
-    double       render_y   = (monitor->m_transformedSize.y - gaps.y * (ROWS + 1)) / ROWS;
+    double       render_x   = (monitor->m_transformedSize.x - m.gaps.x * (m.cols + 1)) / m.cols;
+    double       render_y   = (monitor->m_transformedSize.y - m.gaps.y * (m.rows + 1)) / m.rows;
     const double mon_aspect = monitor->m_transformedSize.x / monitor->m_transformedSize.y;
-    Vector2D     start_offset{};
 
     // make correct aspect ratio
     if (render_y * mon_aspect > render_x) {
-        start_offset.y = (render_y - render_x / mon_aspect) * ROWS / 2.f;
+        m.start_offset.y = (render_y - render_x / mon_aspect) * m.rows / 2.f;
     } else if (render_x / mon_aspect > render_y) {
-        start_offset.x = (render_x - render_y * mon_aspect) * COLS / 2.f;
-        render_x       = render_y * mon_aspect;
+        m.start_offset.x = (render_x - render_y * mon_aspect) * m.cols / 2.f;
+        render_x         = render_y * mon_aspect;
     }
 
-    float    use_scale  = scale->value();
-    Vector2D use_offset = offset->value();
+    float use_scale = scale->value();
+    m.use_offset    = offset->value();
     if (stage == HT_VIEW_CLOSED) {
-        use_scale  = 1;
-        use_offset = Vector2D{0, 0};
+        use_scale    = 1;
+        m.use_offset = Vector2D{0, 0};
     } else if (stage == HT_VIEW_OPENED) {
-        use_scale  = render_x / monitor->m_transformedSize.x;
-        use_offset = Vector2D{0, 0};
+        use_scale    = render_x / monitor->m_transformedSize.x;
+        m.use_offset = Vector2D{0, 0};
     }
 
-    const Vector2D ws_sz = monitor->m_transformedSize * use_scale;
-    return CBox{Vector2D{x, y} * (ws_sz + gaps) + gaps + use_offset + start_offset, ws_sz};
-};
+    m.ws_sz = monitor->m_transformedSize * use_scale;
+    m.valid = true;
+    return m;
+}
+
+CBox HTLayoutGrid::calculate_ws_box(int x, int y, HTViewStage stage) {
+    return compute_grid_metrics(get_monitor(), stage).box_for(x, y);
+}
 
 void HTLayoutGrid::build_overview_layout(HTViewStage stage) {
     const PHLMONITOR monitor = get_monitor();
     if (monitor == nullptr)
         return;
 
-    const int        ROWS = HTConfig::positive_int("grid:rows");
-    const int        COLS = HTConfig::positive_int("grid:cols");
-
-    const PHLMONITOR last_monitor = Desktop::focusState()->monitor();
-    Desktop::focusState()->rawMonitorFocus(monitor);
+    const SGridMetrics metrics = compute_grid_metrics(monitor, stage);
 
     overview_layout.clear();
-    for (int y = 0; y < ROWS; y++) {
-        for (int x = 0; x < COLS; x++) {
+    for (int y = 0; y < metrics.rows; y++) {
+        for (int x = 0; x < metrics.cols; x++) {
             const WORKSPACEID ws_id = slot_workspace(layer, x, y);
             if (ws_id == WORKSPACE_INVALID)
                 continue;
-            CBox ws_box = calculate_ws_box(x, y, stage);
+            CBox ws_box = metrics.box_for(x, y);
             ws_box.round();
             overview_layout[ws_id] = HTWorkspace{x, y, ws_box};
         }
     }
-
-    if (last_monitor != nullptr)
-        Desktop::focusState()->rawMonitorFocus(last_monitor);
 }
 
 // Render each visible workspace directly into its grid tile via a scaled
@@ -524,15 +520,14 @@ void HTLayoutGrid::render(CRenderContext& ctx) {
     auto* const                 ACTIVECOL   = (Config::CGradientValueData*)(PACTIVECOL.ptr());
     auto* const                 INACTIVECOL = (Config::CGradientValueData*)(PINACTIVECOL.ptr());
 
-    const float                 BORDERSIZE = HTConfig::value<Config::FLOAT>("border_size");
+    const float                 BORDERSIZE = HTConfig::borderSize();
     const auto                  time       = Time::steadyNow();
 
     CBox                        monitor_box = {{0, 0}, monitor->m_transformedSize};
 
     CRectPassElement::SRectData bg;
-    bg.color =
-        CHyprColor{static_cast<uint64_t>(HTConfig::value<Config::INTEGER>("bg_color"))}.stripA();
-    bg.box = monitor_box;
+    bg.color = CHyprColor{static_cast<uint64_t>(HTConfig::bgColor())}.stripA();
+    bg.box   = monitor_box;
     IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(bg));
 
     build_overview_layout(HT_VIEW_ANIMATING);

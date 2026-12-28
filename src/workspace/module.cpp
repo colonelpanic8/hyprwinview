@@ -117,8 +117,8 @@ static SDispatchResult change_layer(std::string arg, bool move_window) {
     if (cursor_view->layout->layout_name() != "grid")
         return {.success = false, .error = "layers are only supported in grid layout"};
 
-    const int  LAYERS         = HTConfig::positive_int("grid:layers");
-    const int  LOOP_LAYERS    = HTConfig::value<Config::INTEGER>("grid:loop_layers");
+    const int  LAYERS         = HTConfig::positiveGridLayers();
+    const int  LOOP_LAYERS    = HTConfig::gridLoopLayers();
     const int  original_layer = cursor_view->layout->layer;
 
     const auto target_layer = HT::targetLayer(arg, original_layer, LAYERS, LOOP_LAYERS != 0);
@@ -201,13 +201,13 @@ DISPATCHER(movewindow) {
     const PHTVIEW cursor_view = ht_manager->get_view_from_cursor();
     if (cursor_view == nullptr)
         return {.success = false, .error = "cursor_view is null"};
-    cursor_view->move(arg, true);
     if (arg == "in") {
         return change_layer("-1", true);
     }
     if (arg == "out") {
         return change_layer("+1", true);
     }
+    cursor_view->move(arg, true);
     return {};
 }
 
@@ -429,8 +429,8 @@ static void on_mouse_button(IPointer::SButtonEvent e, Event::SCallbackInfo& info
 
     const bool         pressed = e.state == WL_POINTER_BUTTON_STATE_PRESSED;
 
-    const unsigned int drag_button   = HTConfig::value<Config::INTEGER>("drag_button");
-    const unsigned int select_button = HTConfig::value<Config::INTEGER>("select_button");
+    const unsigned int drag_button   = HTConfig::dragButton();
+    const unsigned int select_button = HTConfig::selectButton();
 
     if (pressed && e.button == drag_button) {
         info.cancelled = ht_manager->start_window_drag();
@@ -508,8 +508,10 @@ static void on_config_reloaded() {
     if (ht_manager == nullptr)
         return;
 
+    ht_manager->jump_label_textures.clear();
+
     // re-init scale and offset for inactive views, change layout if changed
-    const Config::STRING new_layout = HTConfig::value<Config::STRING>("layout");
+    const Config::STRING new_layout = HTConfig::layout();
     for (PHTVIEW& view : ht_manager->views) {
         if (view == nullptr)
             continue;
@@ -519,8 +521,7 @@ static void on_config_reloaded() {
             LOG(Log::DEBUG, "[Hyprtasking] Changing overview layout on config reload");
             view->hideImmediately();
             view->change_layout(new_layout);
-        } else if (HTConfig::value<Config::INTEGER>("close_overview_on_reload") && view->active &&
-                   !view->closing) {
+        } else if (HTConfig::closeOverviewOnReload() && view->active && !view->closing) {
             LOG(Log::DEBUG, "[Hyprtasking] Closing overview on config reload");
             view->hide(false);
         }
@@ -534,7 +535,7 @@ static void init_functions() {
     bool success = true;
 
     // renderWorkspace is overloaded; hook the monitor/geometry variant.
-    static auto FNS1 = HyprlandAPI::findFunctionsByName(
+    const auto FNS1 = HyprlandAPI::findFunctionsByName(
         PHANDLE,
         "_ZN6Render13IHyprRenderer15renderWorkspaceERNS_14CRenderContextEN9Hyprutils6Memory14CSha"
         "redPointerIN7Monitor8CMonitorEEENS5_IN9Workspace12CHLWorkspaceEEERKNSt6chrono10time_poin"
@@ -549,7 +550,7 @@ static void init_functions() {
     // Specific renderTexture overload taking STextureRenderData (several functions
     // share the "renderTexture" name). Used to keep the per-surface scissor in sync
     // with the active renderModif so scaled overview renders aren't culled.
-    static auto FNS_RT = HyprlandAPI::findFunctionsByName(
+    const auto FNS_RT = HyprlandAPI::findFunctionsByName(
         PHANDLE,
         "_ZN6Render2GL15CHyprOpenGLImpl13renderTextureERNS_14CRenderContextEN9Hyprutils6Memory14CS"
         "haredPointerINS_8ITextureEEERKNS4_4Math4CBoxENS1_18STextureRenderDataE");
@@ -562,7 +563,7 @@ static void init_functions() {
 
     // Both renderBorder overloads, kept in sync with the active renderModif so scaled
     // overview window borders aren't culled (see render_border_scaled).
-    static auto FNS_RB = HyprlandAPI::findFunctionsByName(
+    const auto FNS_RB = HyprlandAPI::findFunctionsByName(
         PHANDLE,
         "_ZN6Render2GL15CHyprOpenGLImpl12renderBorderERNS_14CRenderContextERKN9Hyprutils4Math4CBox"
         "ERKN6Config18CGradientValueDataENS1_17SBorderRenderDataE");
@@ -573,7 +574,7 @@ static void init_functions() {
     LOG(Log::DEBUG, "[Hyprtasking] Attempting hook {}", FNS_RB[0].signature);
     success = render_border_hook->hook() && success;
 
-    static auto FNS_RB2 = HyprlandAPI::findFunctionsByName(
+    const auto FNS_RB2 = HyprlandAPI::findFunctionsByName(
         PHANDLE,
         "_ZN6Render2GL15CHyprOpenGLImpl12renderBorderERNS_14CRenderContextERKN9Hyprutils4Math4CBox"
         "ERKN6Config18CGradientValueDataESC_fNS1_17SBorderRenderDataE");
@@ -585,7 +586,7 @@ static void init_functions() {
     success = render_border2_hook->hook() && success;
 
     // Force the fresh blur path during scaled renders (see hook_blur_optimizations).
-    static auto FNS_BO = HyprlandAPI::findFunctionsByName(
+    const auto FNS_BO = HyprlandAPI::findFunctionsByName(
         PHANDLE,
         "_ZN6Render13IHyprRenderer29shouldUseNewBlurOptimizationsERNS_14CRenderContextEN9Hyprutils"
         "6Memory14CSharedPointerIN7Desktop4View13CLayerSurfaceEEENS5_INS7_7CWindowEEE");
@@ -597,7 +598,7 @@ static void init_functions() {
     success = blur_optimizations_hook->hook() && success;
 
     // make sure this signature has "CMonitor"!
-    static auto FNS2 = HyprlandAPI::findFunctionsByName(
+    const auto FNS2 = HyprlandAPI::findFunctionsByName(
         PHANDLE,
         "_ZN6Render13IHyprRenderer18shouldRenderWindowEN9Hyprutils6Memory14CSharedPointerIN7Desktop"
         "4View7CWindowEEENS3_IN7Monitor8CMonitorEEE");
@@ -614,7 +615,7 @@ static void init_functions() {
     // This, however, requires checking for signautre changes
     // Use this command to get the signature:
     // strings /usr/bin/hyprland | grep renderWindow
-    static auto FNS3 = HyprlandAPI::findFunctionsByName(
+    const auto FNS3 = HyprlandAPI::findFunctionsByName(
         PHANDLE,
         "_ZN6Render13IHyprRenderer12renderWindowERNS_14CRenderContextEN9Hyprutils6Memory14CSharedPo"
         "interIN7Desktop4View7CWindowEEENS5_IN7Monitor8CMonitorEEERKNS_25SWindowRenderPresentationE"
@@ -624,7 +625,7 @@ static void init_functions() {
         fail_exit("No renderWindow");
     render_window = FNS3[0].address;
 
-    static auto FNS4 = HyprlandAPI::findFunctionsByName(PHANDLE, "isSolitaryBlocked");
+    const auto FNS4 = HyprlandAPI::findFunctionsByName(PHANDLE, "isSolitaryBlocked");
     if (FNS4.empty())
         fail_exit("No isSolitaryBlocked");
 
@@ -703,65 +704,18 @@ static void add_dispatchers() {
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprtasking", "is_active", lua_is_active);
 }
 
-#define addConfigValue(T, config, descr, value, ...)                                               \
+static void init_config() {
+#define REGISTER_HT_SETTING(factory, valueType, accessor, key, description, initial, ...)          \
     do {                                                                                           \
-        SP<Config::Values::IValue> ivalue = makeShared<T>("plugin:hyprtasking:" config, (descr),   \
-                                                          (value)__VA_OPT__(, ) __VA_ARGS__);      \
-        const auto                 RET    = Config::mgr()->registerPluginValue(PHANDLE, ivalue);   \
+        SP<Config::Values::IValue> ivalue = makeShared<Config::Values::factory>(                   \
+            "plugin:hyprtasking:" key, (description), (initial)__VA_OPT__(, ) __VA_ARGS__);        \
+        const auto RET = Config::mgr()->registerPluginValue(PHANDLE, ivalue);                      \
         if (!RET) {                                                                                \
             LOG(Log::ERR, "[Hyprtasking] could not register value \"{}\"", ivalue->name());        \
         }                                                                                          \
-    } while (0)
-
-static void init_config() {
-    addConfigValue(CStringValue, "layout", "layout", "grid");
-
-    // general
-    addConfigValue(CIntValue, "bg_color", "background color", 0x000000FF);
-    addConfigValue(CFloatValue, "gap_size", "gap size", 8.f);
-
-    addConfigValue(CFloatValue, "border_size", "border size", 4.f);
-    addConfigValue(CIntValue, "exit_on_hovered", "exit on hovered", 0);
-    addConfigValue(CIntValue, "warp_on_move_window", "warp on move window", 1);
-    addConfigValue(CIntValue, "close_overview_on_reload", "close overview on reload", 1);
-
-    addConfigValue(CIntValue, "drag_button", "drag button", BTN_LEFT);
-    addConfigValue(CIntValue, "select_button", "select button", BTN_RIGHT);
-
-    // keyboard workspace jump labels
-    addConfigValue(CIntValue, "jump:enabled", "enable keyboard workspace jump labels", 0);
-    addConfigValue(CIntValue, "jump:label_color", "jump label color", 0xFFFFFFFF);
-    addConfigValue(CIntValue, "jump:label_background", "jump label background", 0x000000CC);
-    addConfigValue(CIntValue, "jump:label_size", "jump label font size", 32);
-
-    // swipe
-    addConfigValue(CIntValue, "gestures:enabled", "enabled", 1);
-    addConfigValue(CIntValue, "gestures:move_fingers", "move fingers", 3);
-    addConfigValue(CFloatValue, "gestures:move_distance", "move distance", 300.0,
-                   SFloatValueOptions{.min = 1.F});
-    addConfigValue(CIntValue, "gestures:open_fingers", "open fingers", 4);
-    addConfigValue(CFloatValue, "gestures:open_distance", "open distance", 300.0,
-                   SFloatValueOptions{.min = 1.F});
-    addConfigValue(CIntValue, "gestures:open_positive", "open positive", 1);
-
-    // grid specific
-    addConfigValue(CIntValue, "grid:rows", "rows", 3,
-                   SIntValueOptions{.min = 1, .max = HT::MAX_GRID_DIMENSION});
-    addConfigValue(CIntValue, "grid:cols", "cols", 3,
-                   SIntValueOptions{.min = 1, .max = HT::MAX_GRID_DIMENSION});
-    addConfigValue(CIntValue, "grid:layers", "layers", 1,
-                   SIntValueOptions{.min = 1, .max = HT::MAX_GRID_DIMENSION});
-    addConfigValue(CIntValue, "grid:loop_layers", "loop layers", 1);
-    addConfigValue(CIntValue, "grid:loop", "loop", 0);
-    addConfigValue(CIntValue, "grid:gaps_use_aspect_ratio", "gaps use aspect ratio", 0);
-
-    //linear specific
-    addConfigValue(CIntValue, "linear:blur", "blur", 1);
-    addConfigValue(CFloatValue, "linear:height", "height", 300.f);
-    addConfigValue(CFloatValue, "linear:scroll_speed", "scroll speed", 1.f);
-    addConfigValue(CIntValue, "linear:top", "top", 0);
-
-    // HyprlandAPI::reloadConfig();
+    } while (0);
+    HT_SETTINGS(REGISTER_HT_SETTING)
+#undef REGISTER_HT_SETTING
 }
 
 void initializeWorkspaceOverview(HANDLE handle) {

@@ -54,9 +54,33 @@ static void testStaleCloseCallback() {
     expect(!active, "current close callback was ignored");
 }
 
+static void testGridSlotIndex() {
+    constexpr int LAYERS = 3;
+    constexpr int ROWS   = 4;
+    constexpr int COLS   = 5;
+    long long     next   = 0;
+    for (int l = 0; l < LAYERS; l++) {
+        for (int y = 0; y < ROWS; y++) {
+            for (int x = 0; x < COLS; x++) {
+                expect(HT::grid_slot_index(l, x, y, LAYERS, ROWS, COLS) == next++,
+                       "grid_slot_index did not match layer-major row-major order");
+            }
+        }
+    }
+
+    expect(HT::grid_slot_index(-1, 0, 0, LAYERS, ROWS, COLS) == -1, "negative layer accepted");
+    expect(HT::grid_slot_index(LAYERS, 0, 0, LAYERS, ROWS, COLS) == -1, "layer overflow accepted");
+    expect(HT::grid_slot_index(0, -1, 0, LAYERS, ROWS, COLS) == -1, "negative x accepted");
+    expect(HT::grid_slot_index(0, COLS, 0, LAYERS, ROWS, COLS) == -1, "x overflow accepted");
+    expect(HT::grid_slot_index(0, 0, -1, LAYERS, ROWS, COLS) == -1, "negative y accepted");
+    expect(HT::grid_slot_index(0, 0, ROWS, LAYERS, ROWS, COLS) == -1, "y overflow accepted");
+    expect(HT::grid_slot_index(0, 0, 0, 0, ROWS, COLS) == -1, "zero layers accepted");
+}
+
 int main() {
     testPositiveCount();
     testPositiveDistance();
     testStaleCloseCallback();
+    testGridSlotIndex();
     std::cout << "workspace limits tests passed\n";
 }

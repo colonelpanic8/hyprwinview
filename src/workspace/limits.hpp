@@ -17,6 +17,15 @@ namespace HT {
         return std::isfinite(value) && value >= 1.0 ? value : 1.0;
     }
 
+    // Linear index into layer-major, row-major, column-major grid storage, or -1 if out of bounds.
+    inline long long grid_slot_index(int layer, int x, int y, int layers, int rows, int cols) {
+        if (layers <= 0 || rows <= 0 || cols <= 0)
+            return -1;
+        if (layer < 0 || layer >= layers || y < 0 || y >= rows || x < 0 || x >= cols)
+            return -1;
+        return static_cast<long long>((static_cast<size_t>(layer) * rows + y) * cols + x);
+    }
+
     // Animation end callbacks outlive the transition that installed them: hyprutils keeps one
     // end callback per variable across retargets. Each callback captures a token and only
     // acts while its transition is still the latest one.

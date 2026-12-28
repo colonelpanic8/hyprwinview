@@ -112,7 +112,7 @@ std::optional<WORKSPACEID> HTLayoutBase::jump_target(size_t index) const {
 }
 
 void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
-    if (!HTConfig::value<Config::INTEGER>("jump:enabled"))
+    if (!HTConfig::jumpEnabled())
         return;
 
     const PHTVIEW    view    = ht_manager->get_view_from_id(view_id);
@@ -124,15 +124,13 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
     const auto                        targets = jump_targets();
     const size_t                      count   = std::min(targets.size(), LABELS.size());
 
-    const int                         font_size = std::max(
-        1,
-        static_cast<int>(HTConfig::value<Config::INTEGER>("jump:label_size") * monitor->m_scale));
+    const int                         font_size =
+        std::max(1, static_cast<int>(HTConfig::jumpLabelSize() * monitor->m_scale));
     const float           padding           = std::max(4.f, font_size * 0.35f);
-    const Config::INTEGER label_color_value = HTConfig::value<Config::INTEGER>("jump:label_color");
+    const Config::INTEGER label_color_value = HTConfig::jumpLabelColor();
     const CHyprColor      label_color{static_cast<uint64_t>(label_color_value)};
-    const CHyprColor      background_color{
-        static_cast<uint64_t>(HTConfig::value<Config::INTEGER>("jump:label_background"))};
-    const CBox monitor_box{{0, 0}, monitor->m_transformedSize};
+    const CHyprColor      background_color{static_cast<uint64_t>(HTConfig::jumpLabelBackground())};
+    const CBox            monitor_box{{0, 0}, monitor->m_transformedSize};
 
     for (size_t i = 0; i < count; i++) {
         const auto layout_it = overview_layout.find(targets[i]);
@@ -144,9 +142,8 @@ void HTLayoutBase::render_jump_labels(CRenderContext& ctx) {
 
         // Text rasterization is relatively expensive and these glyphs are immutable for a
         // given scale/color, so retain one texture per rendered label style.
-        const std::string texture_key = std::string(1, LABELS[i]) + ":" +
-            std::to_string(font_size) + ":" + std::to_string(label_color_value);
-        auto& texture = ht_manager->jump_label_textures[texture_key];
+        const HTJumpLabelKey texture_key{LABELS[i], font_size, label_color_value};
+        auto&                texture = ht_manager->jump_label_textures[texture_key];
         if (texture == nullptr) {
             texture = g_pHyprRenderer->renderText(std::string(1, LABELS[i]), label_color, font_size,
                                                   false, "", 0, 700);

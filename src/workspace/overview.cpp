@@ -26,8 +26,7 @@ HTView::HTView(MONITORID in_monitor_id) {
     closing    = false;
     navigating = false;
 
-    std::string val = HTConfig::value<Config::STRING>("layout");
-    change_layout(val);
+    change_layout(HTConfig::layout());
 }
 
 void HTView::change_layout(const std::string& layout_name) {
@@ -69,7 +68,7 @@ void HTView::do_exit_behavior(bool exit_on_mouse) {
         return layout->get_ws_id_from_global(mouse_coords);
     };
 
-    const int          EXIT_ON_HOVERED = HTConfig::value<Config::INTEGER>("exit_on_hovered");
+    const int          EXIT_ON_HOVERED = HTConfig::exitOnHovered();
 
     const PHLWORKSPACE active_workspace = monitor->m_activeWorkspace;
     if (active_workspace == nullptr)
@@ -217,9 +216,11 @@ void HTView::move_id(WORKSPACEID ws_id, bool move_window) {
 
     if (move_window) {
         Desktop::focusState()->fullWindowFocus(hovered_window, Desktop::FOCUS_REASON_CLICK);
-        warp = *CConfigValue<Config::INTEGER>("plugin:hyprtasking:warp_on_move_window");
+        warp = HTConfig::warpOnMoveWindow();
     } else {
-        warp = *CConfigValue<Config::INTEGER>("cursor:warp_on_change_workspace");
+        static const CConfigValue<Config::INTEGER> PWARP_ON_CHANGE_WORKSPACE(
+            "cursor:warp_on_change_workspace");
+        warp = *PWARP_ON_CHANGE_WORKSPACE;
     }
     warp_window(warp, hovered_window);
 
