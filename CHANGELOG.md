@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Highlight the text matching the current filter in window labels, and keep it visible when a long title is shortened. Customize it with the `filter_highlight` settings.
+- Show and filter by application names from desktop entries, such as "Google Chrome", instead of raw application classes. Set `window_text = { app_name = 0 }` for the old labels.
 - Keep key presses and scrolling in the window overview away from the application behind it, and use vertical scrolling to step through windows. Hyprland binds, including media keys, now also work while filtering.
 - Repeat selection movement while a key is held, using the keyboard's configured repeat rate and delay.
 - Group window overview settings into `animations`, `window_text`, `app_icon`, `audio_icon`, and `keys` tables, dropping the legacy flat setting names (`bg_col`, `keys_go`, `show_*`, etc.).

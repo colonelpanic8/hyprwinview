@@ -97,10 +97,14 @@ int main(int argc, char** argv) {
     expectPath(findAppIconPath({"late"}, 48, FALLBACK), DATA / "pixmaps/late.svg");
 
     writeFile(DATA / "applications/editor.desktop",
-              "[Desktop Entry]\nIcon=tie\nStartupWMClass=EditorClass\n");
+              "[Desktop Entry]\nName=Fancy Editor\nIcon=tie\nStartupWMClass=EditorClass\n"
+              "[Desktop Action new]\nName=New Window\n");
     resolver.clear();
     expectPath(findAppIconPath({"editor"}, 48, THEMED), THEME / "48x48/apps/tie.svg");
     expectPath(findAppIconPath({"EditorClass"}, 48, THEMED), THEME / "48x48/apps/tie.svg");
+    if (resolver.findName({"unknown", "EditorClass"}) != "Fancy Editor" ||
+        resolver.findName({"unknown"}))
+        throw std::runtime_error("app name did not come from the desktop entry");
     expectPath(findAppIconPath({"unknown", "editor"}, 48, THEMED), THEME / "48x48/apps/tie.svg");
     expectPath(findAppIconPath({"editor"}, 48, {.theme = "test", .overrides = "EDITOR = vector"}),
                THEME / "scalable/apps/vector.svg");

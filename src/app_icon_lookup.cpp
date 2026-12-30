@@ -1050,6 +1050,18 @@ namespace AppIconLookup {
         return std::nullopt;
     }
 
+    std::optional<std::string> CResolver::findName(const std::vector<std::string>& appIds,
+                                                   const std::stop_token&          stop) {
+        for (const auto& appId : appIds) {
+            if (const auto ENTRY = findDesktopEntry(*m_state, appId, stop);
+                ENTRY && !ENTRY->name.empty())
+                return ENTRY->name;
+            if (stop.stop_requested())
+                return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
     bool CResolver::refreshThemes() {
         auto& state = *m_state;
         if (state.themeNames.empty())

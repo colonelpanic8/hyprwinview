@@ -252,6 +252,31 @@ static void testFileSourceInvalidation(const fs::path& root) {
     expect(ICON->path == root / "data/pixmaps/late.svg", "invalidation did not find the new icon");
 }
 
+static void testNames(const fs::path& root) {
+    useDataRoot(root);
+    const auto ENTRY = root / "data/applications/app.desktop";
+    fs::create_directories(ENTRY.parent_path());
+    std::ofstream(ENTRY) << "[Desktop Entry]\nName=First\nIcon=app\n";
+
+    CLoader    loader;
+    const auto awaitName = [&](const std::string& appId, const std::string& expected) {
+        const auto DEADLINE = std::chrono::steady_clock::now() + 5s;
+        while (loader.requestName({appId}) != expected) {
+            expect(std::chrono::steady_clock::now() < DEADLINE, "app name never resolved");
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    awaitName("app", "First");
+    awaitName("missing", "");
+    const auto GENERATION = loader.nameGeneration();
+    expect(GENERATION == 2, "completed names were not announced");
+
+    std::ofstream(ENTRY) << "[Desktop Entry]\nName=Second\nIcon=app\n";
+    loader.invalidate();
+    awaitName("app", "Second");
+    expect(loader.nameGeneration() == GENERATION + 1, "renamed app was not announced once");
+}
+
 static void benchmarkShutdownDuringScan(const fs::path& root) {
     useDataRoot(root);
     for (int dir = 0; dir < 400; ++dir) {
@@ -413,5 +438,6 @@ int main(int argc, char** argv) {
     testDecode(ROOT / "decode");
     testFileSourceInvalidation(ROOT / "invalidate");
     testEnvironmentIsolation(ROOT / "env_isolation");
+    testNames(ROOT / "names");
     std::cout << "Icon loader tests passed\n";
 }

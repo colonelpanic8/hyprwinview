@@ -37,6 +37,11 @@ namespace AppIconLoader {
       public:
         virtual ~ISource()                                                      = default;
         virtual Icon load(const SRequest& request, const std::stop_token& stop) = 0;
+        // Empty when no desktop entry names the app.
+        virtual std::string loadName(const std::vector<std::string>& /*appIds*/,
+                                     const std::stop_token& /*stop*/) {
+            return {};
+        }
         // Drops every cached lookup and decoded image.
         virtual void reset() {}
         // Updates the environment snapshot used by filesystem lookups.
@@ -63,9 +68,13 @@ namespace AppIconLoader {
 
         // An empty optional is pending; a null icon is a completed miss.
         std::optional<Icon> request(const SRequest& request);
-        Icon                takeReady();
-        bool                hasReady() const;
-        uint64_t            completedGeneration() const;
+        // An empty optional is pending; an empty name is a completed miss.
+        std::optional<std::string> requestName(const std::vector<std::string>& appIds);
+        // Changes whenever a requestName() result does.
+        uint64_t nameGeneration() const;
+        Icon     takeReady();
+        bool     hasReady() const;
+        uint64_t completedGeneration() const;
         // Resets the source on the worker and re-resolves every entry, keeping old results
         // visible until their replacements finish.
         void invalidate(std::optional<AppIconLookup::SEnvironment> environment = std::nullopt);
@@ -76,24 +85,27 @@ namespace AppIconLoader {
             uint64_t            lastUsed = 0;
         };
 
-        void                                       requeueAllLocked();
-        void                                       evictLocked();
-        void                                       run(const std::stop_token& stop);
+        void                        requeueAllLocked();
+        void                        evictLocked();
+        void                        run(const std::stop_token& stop);
 
-        std::unique_ptr<ISource>                   m_source;
-        SOptions                                   m_options;
-        std::mutex                                 m_mutex;
-        std::condition_variable_any                m_wake;
-        std::map<SRequest, SEntry>                 m_entries;
-        std::deque<SRequest>                       m_queue;
-        std::deque<Icon>                           m_ready;
-        uint64_t                                   m_generation   = 0;
-        uint64_t                                   m_clock        = 0;
-        bool                                       m_resetPending = false;
-        std::optional<AppIconLookup::SEnvironment> m_pendingEnv;
-        std::atomic<uint64_t>                      m_completedGeneration{0};
-        std::atomic<bool>                          m_hasReady{false};
-        std::jthread                               m_worker;
+        std::unique_ptr<ISource>    m_source;
+        SOptions                    m_options;
+        std::mutex                  m_mutex;
+        std::condition_variable_any m_wake;
+        std::map<SRequest, SEntry>  m_entries;
+        std::deque<SRequest>        m_queue;
+        std::map<std::vector<std::string>, std::optional<std::string>> m_names;
+        std::deque<std::vector<std::string>>                           m_nameQueue;
+        std::deque<Icon>                                               m_ready;
+        uint64_t                                                       m_generation   = 0;
+        uint64_t                                                       m_clock        = 0;
+        bool                                                           m_resetPending = false;
+        std::optional<AppIconLookup::SEnvironment>                     m_pendingEnv;
+        std::atomic<uint64_t>                                          m_completedGeneration{0};
+        std::atomic<uint64_t>                                          m_nameGeneration{0};
+        std::atomic<bool>                                              m_hasReady{false};
+        std::jthread                                                   m_worker;
     };
 }
 

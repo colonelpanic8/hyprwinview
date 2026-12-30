@@ -123,6 +123,7 @@ class CWindowOverview {
     bool                                  cursorOverrideSet  = false;
     bool                                  windowsDirty       = false;
     bool                                  titlesDirty        = false;
+    uint64_t                              appNamesSeen       = 0;
     std::chrono::steady_clock::time_point animationStartedAt;
     std::chrono::steady_clock::time_point filterAnimationStartedAt;
     std::chrono::steady_clock::time_point frameNow;

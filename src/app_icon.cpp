@@ -40,8 +40,16 @@ namespace {
         SP<Render::ITexture> texture;
     };
 
+    struct SWindowNameCacheEntry {
+        std::string appId;
+        std::string initialAppId;
+        uint64_t    generation = 0;
+        std::string name;
+    };
+
     std::unordered_map<const AppIconLoader::SLoadedIcon*, STextureCacheEntry> g_textureCache;
     std::unordered_map<uintptr_t, SWindowIconCacheEntry>                      g_windowCache;
+    std::unordered_map<uintptr_t, SWindowNameCacheEntry>                      g_nameCache;
     std::unique_ptr<AppIconLoader::CLoader>                                   g_loader;
     UP<SEventLoopDoLaterLock>                                                 g_initialWarm;
     std::vector<CHyprSignalListener>                                          g_warmListeners;
@@ -53,6 +61,10 @@ namespace {
 
     bool iconsEnabled() {
         return *WinviewConfig::PSHOWAPPICON() != 0;
+    }
+
+    bool namesEnabled() {
+        return *WinviewConfig::PWINDOWTEXTAPPNAME() != 0;
     }
 
     AppIconLoader::CLoader& loader() {
@@ -91,15 +103,21 @@ namespace {
     }
 
     void dropWindowCache(const PHLWINDOW& window) {
-        if (window)
-            g_windowCache.erase(reinterpret_cast<uintptr_t>(window.get()));
+        if (!window)
+            return;
+        g_windowCache.erase(reinterpret_cast<uintptr_t>(window.get()));
+        g_nameCache.erase(reinterpret_cast<uintptr_t>(window.get()));
     }
 
     void warmWindow(const PHLWINDOW& window) {
-        if (!window || !window->mapped() || !iconsEnabled())
+        if (!window || !window->mapped() || (!iconsEnabled() && !namesEnabled()))
             return;
         const auto IDS = appIdsForWindow(window);
         if (IDS.empty())
+            return;
+        if (namesEnabled())
+            loader().requestName(IDS);
+        if (!iconsEnabled())
             return;
         const auto CONFIG = iconConfig();
         for (const auto& monitor : State::monitorState()->monitors())
@@ -107,7 +125,7 @@ namespace {
     }
 
     void warmWindows() {
-        if (!iconsEnabled())
+        if (!iconsEnabled() && !namesEnabled())
             return;
         for (const auto& window : Desktop::windowState()->windows())
             warmWindow(window);
@@ -177,8 +195,36 @@ SP<Render::ITexture> appIconTextureForWindow(const PHLWINDOW& window, int sizePx
     return texture;
 }
 
+const std::string& appNameForWindow(const PHLWINDOW& window) {
+    static const std::string NONE;
+    if (!window || !namesEnabled())
+        return NONE;
+
+    const auto&    APP_ID         = window->metadata().appID();
+    const auto&    INITIAL_APP_ID = window->metadata().initialAppID();
+    const auto     KEY            = reinterpret_cast<uintptr_t>(window.get());
+    const uint64_t GEN            = loader().nameGeneration();
+
+    if (const auto IT = g_nameCache.find(KEY); IT != g_nameCache.end()) {
+        const auto& ENTRY = IT->second;
+        if (ENTRY.generation == GEN && ENTRY.appId == APP_ID &&
+            ENTRY.initialAppId == INITIAL_APP_ID)
+            return ENTRY.name;
+    }
+
+    auto name = loader().requestName(appIdsForWindow(window)).value_or("");
+    return g_nameCache
+        .insert_or_assign(KEY, SWindowNameCacheEntry{APP_ID, INITIAL_APP_ID, GEN, std::move(name)})
+        .first->second.name;
+}
+
+uint64_t appNameGeneration() {
+    return g_loader ? g_loader->nameGeneration() : 0;
+}
+
 void invalidateAppIconCache() {
     g_windowCache.clear();
+    g_nameCache.clear();
     if (g_loader)
         g_loader->invalidate(AppIconLookup::SEnvironment::fromProcess());
     warmWindows();
@@ -188,6 +234,7 @@ void clearAppIconCache() {
     g_warmListeners.clear();
     g_initialWarm.reset();
     g_windowCache.clear();
+    g_nameCache.clear();
     g_loader.reset();
     g_textureCache.clear();
 }

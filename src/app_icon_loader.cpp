@@ -104,6 +104,11 @@ namespace AppIconLoader {
                 return icon;
             }
 
+            std::string loadName(const std::vector<std::string>& appIds,
+                                 const std::stop_token&          stop) override {
+                return m_resolver.findName(appIds, stop).value_or("");
+            }
+
             void reset() override {
                 m_resolver.clear();
                 m_images.clear();
@@ -156,6 +161,28 @@ namespace AppIconLoader {
         return IT->second.result;
     }
 
+    std::optional<std::string> CLoader::requestName(const std::vector<std::string>& appIds) {
+        if (appIds.empty())
+            return "";
+
+        std::lock_guard lock(m_mutex);
+        if (const auto IT = m_names.find(appIds); IT != m_names.end())
+            return IT->second;
+
+        if (m_names.size() >= m_options.maxEntries) {
+            m_names.clear();
+            m_nameQueue.clear();
+        }
+        m_names.emplace(appIds, std::nullopt);
+        m_nameQueue.push_back(appIds);
+        m_wake.notify_one();
+        return std::nullopt;
+    }
+
+    uint64_t CLoader::nameGeneration() const {
+        return m_nameGeneration.load(std::memory_order_acquire);
+    }
+
     Icon CLoader::takeReady() {
         std::lock_guard lock(m_mutex);
         if (m_ready.empty()) {
@@ -190,6 +217,9 @@ namespace AppIconLoader {
         m_queue.clear();
         for (const auto& [request, entry] : m_entries)
             m_queue.push_back(request);
+        m_nameQueue.clear();
+        for (const auto& [appIds, name] : m_names)
+            m_nameQueue.push_back(appIds);
     }
 
     void CLoader::evictLocked() {
@@ -204,13 +234,14 @@ namespace AppIconLoader {
     void CLoader::run(const std::stop_token& stop) {
         while (!stop.stop_requested()) {
             SRequest                                   request;
+            std::vector<std::string>                   nameAppIds;
             uint64_t                                   generation = 0;
             bool                                       reset      = false;
             std::optional<AppIconLookup::SEnvironment> pendingEnv;
             {
                 std::unique_lock lock(m_mutex);
                 if (!m_wake.wait_for(lock, stop, m_options.pollInterval,
-                                     [this] { return !m_queue.empty(); })) {
+                                     [this] { return !m_queue.empty() || !m_nameQueue.empty(); })) {
                     if (stop.stop_requested())
                         return;
                     lock.unlock();
@@ -226,28 +257,45 @@ namespace AppIconLoader {
                 }
                 if (stop.stop_requested())
                     return;
-                request = std::move(m_queue.front());
-                m_queue.pop_front();
-                if (!m_entries.contains(request))
-                    continue;
+                if (!m_nameQueue.empty()) {
+                    nameAppIds = std::move(m_nameQueue.front());
+                    m_nameQueue.pop_front();
+                } else {
+                    request = std::move(m_queue.front());
+                    m_queue.pop_front();
+                    if (!m_entries.contains(request))
+                        continue;
+                }
                 generation = m_generation;
                 reset      = std::exchange(m_resetPending, false);
                 pendingEnv = std::exchange(m_pendingEnv, std::nullopt);
             }
 
-            Icon icon;
+            Icon        icon;
+            std::string name;
             try {
                 if (pendingEnv)
                     m_source->setEnvironment(*pendingEnv);
                 if (reset)
                     m_source->reset();
-                icon = m_source->load(request, stop);
+                if (nameAppIds.empty())
+                    icon = m_source->load(request, stop);
+                else
+                    name = m_source->loadName(nameAppIds, stop);
             } catch (...) { icon.reset(); }
             if (stop.stop_requested())
                 return;
 
             std::lock_guard lock(m_mutex);
-            const auto      IT = m_entries.find(request);
+            if (!nameAppIds.empty()) {
+                const auto IT = m_names.find(nameAppIds);
+                if (generation == m_generation && IT != m_names.end() && IT->second != name) {
+                    IT->second = std::move(name);
+                    m_nameGeneration.fetch_add(1, std::memory_order_release);
+                }
+                continue;
+            }
+            const auto IT = m_entries.find(request);
             if (generation != m_generation || IT == m_entries.end())
                 continue;
             auto& entry = IT->second;

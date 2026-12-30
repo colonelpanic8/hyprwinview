@@ -37,6 +37,9 @@ namespace AppIconLookup {
 
         std::optional<std::string> find(const std::vector<std::string>& appIds, int sizePx,
                                         const SConfig& config, const std::stop_token& stop = {});
+        // The desktop entry name of the first app ID that has one.
+        std::optional<std::string> findName(const std::vector<std::string>& appIds,
+                                            const std::stop_token&          stop = {});
         // Re-reads GTK/Qt theme settings; true when a cached theme list changed.
         bool refreshThemes();
         void setEnvironment(SEnvironment environment);

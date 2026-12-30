@@ -1,6 +1,8 @@
 #ifndef HYPRWINVIEW_OVERVIEW_LABELS_HPP
 #define HYPRWINVIEW_OVERVIEW_LABELS_HPP
 
+#include "filter.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
@@ -21,6 +23,14 @@ class COverviewLabels {
         Vector2D             size;
     };
 
+    struct SHighlight {
+        std::span<const Winview::STextRange> ranges;
+        // A fully transparent color leaves the text color alone.
+        CHyprColor color;
+        CHyprColor background;
+        bool       underline = false;
+    };
+
     COverviewLabels() = default;
     ~COverviewLabels();
 
@@ -31,25 +41,37 @@ class COverviewLabels {
 
     void             clear();
     STextTexture     textureForLines(std::span<const std::string_view> lines, int fontSizePx,
-                                     int maxWidthPx, const CHyprColor& color, std::string_view font);
+                                     int maxWidthPx, const CHyprColor& color, std::string_view font,
+                                     const SHighlight& highlight);
 
   private:
     static constexpr size_t MAX_CACHE_ENTRIES = 256;
 
+    struct SHighlightStyle {
+        uint32_t colorRgba                                = 0;
+        uint32_t backgroundRgba                           = 0;
+        bool     underline                                = false;
+        bool     operator==(const SHighlightStyle&) const = default;
+    };
+
     struct SLabelKey {
-        std::string              font;
-        int                      fontSizePx = 0;
-        int                      maxWidthPx = 0;
-        uint32_t                 colorRgba  = 0;
-        std::vector<std::string> lines;
+        std::string                      font;
+        int                              fontSizePx = 0;
+        int                              maxWidthPx = 0;
+        uint32_t                         colorRgba  = 0;
+        std::vector<std::string>         lines;
+        std::vector<Winview::STextRange> highlightRanges;
+        SHighlightStyle                  highlightStyle;
     };
 
     struct SLabelKeyView {
-        std::string_view                  font;
-        int                               fontSizePx = 0;
-        int                               maxWidthPx = 0;
-        uint32_t                          colorRgba  = 0;
-        std::span<const std::string_view> lines;
+        std::string_view                     font;
+        int                                  fontSizePx = 0;
+        int                                  maxWidthPx = 0;
+        uint32_t                             colorRgba  = 0;
+        std::span<const std::string_view>    lines;
+        std::span<const Winview::STextRange> highlightRanges;
+        SHighlightStyle                      highlightStyle;
     };
 
     struct SLabelKeyHash {

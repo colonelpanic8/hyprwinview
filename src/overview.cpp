@@ -85,9 +85,11 @@ static std::string searchableWindowText(const PHLWINDOW& window) {
     const auto  CLASS         = windowClassView(window);
     const auto& INITIAL_TITLE = window->metadata().initialTitle();
     const auto& INITIAL_CLASS = window->metadata().initialAppID();
+    const auto& APP_NAME      = appNameForWindow(window);
 
     std::string combined;
-    combined.reserve(TITLE.size() + CLASS.size() + INITIAL_TITLE.size() + INITIAL_CLASS.size() + 3);
+    combined.reserve(TITLE.size() + CLASS.size() + INITIAL_TITLE.size() + INITIAL_CLASS.size() +
+                     APP_NAME.size() + 4);
     combined.append(TITLE);
     combined.push_back(' ');
     combined.append(CLASS);
@@ -95,6 +97,8 @@ static std::string searchableWindowText(const PHLWINDOW& window) {
     combined.append(INITIAL_TITLE);
     combined.push_back(' ');
     combined.append(INITIAL_CLASS);
+    combined.push_back(' ');
+    combined.append(APP_NAME);
     return Winview::lowercase(combined);
 }
 
@@ -569,6 +573,11 @@ void CWindowOverview::render(Render::CRenderContext&               ctx,
     if (shouldFinishClose(now) || !pMonitor)
         return;
 
+    if (const auto GENERATION = appNameGeneration(); GENERATION != appNamesSeen) {
+        appNamesSeen = GENERATION;
+        titlesDirty  = true;
+    }
+
     if (windowsDirty && !closing) {
         windowsDirty = false;
         titlesDirty  = false;
@@ -706,6 +715,15 @@ void CWindowOverview::drawForeground(Render::CRenderContext& ctx) {
     const auto TEXT_FONT =
         SHOW_TEXT || SHOW_FILTER ? configStringOr(PWINDOWTEXTFONT(), "Sans") : std::string{};
 
+    const auto TOKENS = SHOW_TEXT ? Winview::queryTokens(filterQuery) : std::vector<std::string>{};
+    const bool HIGHLIGHT_MATCHES = !TOKENS.empty() && *PFILTERHIGHLIGHT() != 0;
+    std::vector<Winview::STextRange> matchRanges;
+    COverviewLabels::SHighlight      highlight{
+             .color      = CHyprColor(*PFILTERHIGHLIGHTCOLOR()),
+             .background = CHyprColor(*PFILTERHIGHLIGHTBACKGROUND()),
+             .underline  = *PFILTERHIGHLIGHTUNDERLINE() != 0,
+    };
+
     auto& labelCache = overviewLabels();
     for (const auto& preview : framePreviews) {
         const auto& tilePx      = preview.tilePx;
@@ -735,18 +753,26 @@ void CWindowOverview::drawForeground(Render::CRenderContext& ctx) {
             const int  PADDING   = TEXT_PADDING;
             const int  MAX_WIDTH = std::max(1, (int)std::round(preview.labelWidthPx - PADDING * 2));
             const auto TITLE     = windowTitleView(preview.window);
-            const auto CLASS     = windowClassView(preview.window);
+            const auto APP       = Winview::appLabel(
+                {TITLE, appNameForWindow(preview.window), windowClassView(preview.window)}, TOKENS);
             std::array<std::string_view, 2> lines;
             size_t                          lineCount = 0;
             if (!TITLE.empty())
                 lines[lineCount++] = TITLE;
-            if (!CLASS.empty() && CLASS != TITLE)
-                lines[lineCount++] = CLASS;
+            if (!APP.empty() && APP != TITLE)
+                lines[lineCount++] = APP;
+
+            matchRanges.clear();
+            if (HIGHLIGHT_MATCHES) {
+                for (size_t i = 0; i < lineCount; ++i)
+                    Winview::appendMatchRanges(matchRanges, i, lines[i], TOKENS);
+            }
+            highlight.ranges = matchRanges;
 
             if (lineCount > 0) {
                 const auto TEXT = labelCache.textureForLines(
                     std::span<const std::string_view>{lines.data(), lineCount}, TEXT_FONT_SIZE,
-                    MAX_WIDTH, TEXT_COLOR, TEXT_FONT);
+                    MAX_WIDTH, TEXT_COLOR, TEXT_FONT, highlight);
                 if (TEXT.texture) {
                     const auto LABEL_SCALE =
                         std::min(1.0, std::max(0.0, tilePx.w - PADDING * 2) / TEXT.size.x);
@@ -785,7 +811,7 @@ void CWindowOverview::drawForeground(Render::CRenderContext& ctx) {
 
         const auto TEXT =
             labelCache.textureForLines(std::span<const std::string_view>{lines.data(), lineCount},
-                                       FONT_SIZE, MAX_WIDTH, TEXT_COLOR, TEXT_FONT);
+                                       FONT_SIZE, MAX_WIDTH, TEXT_COLOR, TEXT_FONT, {});
         if (TEXT.texture) {
             CBox promptBox{
                 std::round((pMonitor->m_transformedSize.x - TEXT.size.x) / 2.0),

@@ -152,8 +152,13 @@ unhandled key presses and scrolling are kept from reaching the applications unde
 ### Filter mode
 
 When many windows are open, press `/` (or bind `toggle filter`) and type any words from a
-window's title or application class. Every word must match, in any order. Press `/` again
-to leave filter mode while keeping the narrowed list.
+window's title, application name, or application class. Every word must match, in any order.
+Press `/` again to leave filter mode while keeping the narrowed list.
+
+Matching text is highlighted in the window labels, and long titles are shortened around the
+match instead of at the end when it would be cut off; style or disable it with
+[`filter_highlight`](#window-overview-configuration). When a word matches only the application
+class, the label shows the class in parentheses after the application name.
 
 | Key | Action |
 | --- | --- |
@@ -330,8 +335,12 @@ if hl.plugin and hl.plugin.hyprwinview then
                 },
 
                 window_text = {
-                    -- show window title and application class labels on each tile (0 = off, 1 = on)
+                    -- show window title and application labels on each tile (0 = off, 1 = on)
                     enabled = 1,
+
+                    -- show and filter by the application's desktop entry name, such as "Google Chrome"
+                    -- (0 = always show the raw application class); apps without one show their class
+                    app_name = 1,
 
                     -- label font family
                     font = "Sans",
@@ -347,6 +356,20 @@ if hl.plugin and hl.plugin.hyprwinview then
 
                     -- padding around the label text, in logical pixels
                     padding = 6,
+                },
+
+                filter_highlight = {
+                    -- highlight matching text in window labels while a filter is active (0 = off, 1 = on)
+                    enabled = 1,
+
+                    -- matching text color; fully transparent keeps the label text color
+                    color = "rgba(ffd166ff)",
+
+                    -- color behind matching text; fully transparent draws none
+                    background_col = "rgba(ffd16640)",
+
+                    -- underline matching text (0 = off, 1 = on)
+                    underline = 0,
                 },
 
                 app_icon = {

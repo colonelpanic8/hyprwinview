@@ -84,6 +84,16 @@
     X(CColorValue, INTEGER, PWINDOWTEXTBACKPLATE, "window_text:backplate_col",                     \
       "window text backplate color", 0x99000000)                                                   \
     X(CIntValue, INTEGER, PWINDOWTEXTPADDING, "window_text:padding", "window text padding", 6)     \
+    X(CIntValue, INTEGER, PWINDOWTEXTAPPNAME, "window_text:app_name",                              \
+      "show and filter by desktop entry application names instead of raw app IDs", 1)              \
+    X(CIntValue, INTEGER, PFILTERHIGHLIGHT, "filter_highlight:enabled",                            \
+      "highlight the matching text in window labels while filtering", 1)                           \
+    X(CColorValue, INTEGER, PFILTERHIGHLIGHTCOLOR, "filter_highlight:color",                       \
+      "matching text color, transparent keeps the label color", 0xFFFFD166)                        \
+    X(CColorValue, INTEGER, PFILTERHIGHLIGHTBACKGROUND, "filter_highlight:background_col",         \
+      "color behind matching text", 0x40FFD166)                                                    \
+    X(CIntValue, INTEGER, PFILTERHIGHLIGHTUNDERLINE, "filter_highlight:underline",                 \
+      "underline matching text", 0)                                                                \
     X(CIntValue, INTEGER, PFILTERANIMATIONMS, "animations:filter_ms",                              \
       "filter narrowing animation duration", 140)                                                  \
     X(CStringValue, STRING, PANIMATION, "animations:style", "overview animation mode",             \

@@ -29,6 +29,74 @@ static void testFilterMatching() {
            "UTF-8 query changed");
 }
 
+static void testMatchRanges() {
+    const auto rangesFor = [](std::string_view text, const std::string& query) {
+        std::vector<Winview::STextRange> ranges;
+        Winview::appendMatchRanges(ranges, 1, text, Winview::queryTokens(query));
+        return ranges;
+    };
+    using Ranges = std::vector<Winview::STextRange>;
+    expect(rangesFor("Fire and fire", "FIRE") == Ranges{{1, 0, 4}, {1, 9, 13}},
+           "case-insensitive occurrences were missed");
+    expect(rangesFor("Firefox Nightly", "refo night fire") == Ranges{{1, 0, 6}, {1, 8, 13}},
+           "overlapping tokens were not merged in order");
+    expect(rangesFor("aaaa", "aa") == Ranges{{1, 0, 4}}, "self-overlapping match was truncated");
+    expect(rangesFor("Le résumé 😀", "résumé") == Ranges{{1, 3, 11}}, "UTF-8 match range changed");
+    expect(rangesFor("Terminal", "browser").empty() && rangesFor("Terminal", " ").empty(),
+           "unmatched text was highlighted");
+}
+
+// Renders a title in a monospace label, as labels.cpp does.
+static std::string shownTitle(std::string_view title, std::string_view app,
+                              const std::string& query, int width) {
+    const auto                       TOKENS = Winview::queryTokens(query);
+    const std::string_view           lines[]{title, app};
+    std::vector<Winview::STextRange> ranges;
+    Winview::appendMatchRanges(ranges, 0, title, TOKENS);
+    Winview::appendMatchRanges(ranges, 1, app, TOKENS);
+    const auto position = [&](size_t byte) {
+        return static_cast<int>(std::ranges::count_if(
+            title.substr(0, byte), [](unsigned char c) { return (c & 0xC0) != 0x80; }));
+    };
+    const auto START =
+        Winview::matchViewStart(lines, ranges, 0, {.max = width, .ellipsis = 1}, position);
+    return (START > 0 ? "<" : "") + std::string(title.substr(START));
+}
+
+static void testMatchView() {
+    const std::string TITLE = "the first words, a needle in the middle, then the last words";
+    expect(shownTitle(TITLE, "App", "needle", 100) == TITLE, "title that fits was moved");
+    expect(shownTitle(TITLE, "App", "first", 20) == TITLE, "visible match moved the title");
+    expect(shownTitle(TITLE, "Needle", "needle", 20) == TITLE,
+           "match shown in the app name moved the title");
+    expect(shownTitle(TITLE, "App", "missing", 20) == TITLE, "unmatched title was moved");
+
+    const auto MIDDLE = shownTitle(TITLE, "App", "needle", 20);
+    expect(MIDDLE.starts_with("<") && MIDDLE.find("needle") > 1 && MIDDLE.find("needle") + 6 < 19,
+           "middle match was not shown with context on both sides");
+    expect(shownTitle(TITLE, "App", "last", 20) == "<" + TITLE.substr(TITLE.size() - 19),
+           "match near the end did not fill the label");
+    const auto BOTH = shownTitle(TITLE, "App", "the needle", 20).substr(0, 19);
+    expect(BOTH.contains("the") && BOTH.contains("needle"),
+           "a view showing every matched word was not preferred");
+    expect(shownTitle("ééééééééééneedle", "App", "needle", 10) == "<éééneedle",
+           "title was cut inside a UTF-8 character");
+    expect(shownTitle(TITLE, "App", "needle", 3).starts_with("<needle"),
+           "match wider than the label was not shown from its start");
+}
+
+static void testAppLabel() {
+    const auto label = [](std::string_view title, std::string_view name, const char* query) {
+        return Winview::appLabel({title, name, "codex-desktop"}, Winview::queryTokens(query));
+    };
+    expect(label("Chat", "ChatGPT", "") == "ChatGPT", "app name was not shown");
+    expect(label("Chat", "", "chat") == "codex-desktop", "missing app name hid the app ID");
+    expect(label("Chat", "ChatGPT", "codex") == "ChatGPT (codex-desktop)",
+           "match on a hidden app ID was not shown");
+    expect(label("codex notes", "ChatGPT", "codex") == "ChatGPT",
+           "app ID was shown for a visible match");
+}
+
 static void testFilterDeletion() {
     std::string query = "aé中😀";
     for (const auto* expected : {"aé中", "aé", "a", ""}) {
@@ -175,6 +243,9 @@ static void testScrollSelection() {
 
 int main() {
     testFilterMatching();
+    testMatchRanges();
+    testMatchView();
+    testAppLabel();
     testFilterDeletion();
     testTitleElision();
     testScrollSelection();

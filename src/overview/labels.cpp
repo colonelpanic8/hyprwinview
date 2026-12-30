@@ -32,6 +32,14 @@ namespace {
         hashCombine(seed, std::hash<size_t>{}(key.lines.size()));
         for (const auto& line : key.lines)
             hashCombine(seed, std::hash<std::string_view>{}(line));
+        for (const auto& range : key.highlightRanges) {
+            hashCombine(seed, range.line);
+            hashCombine(seed, range.start);
+            hashCombine(seed, range.end);
+        }
+        hashCombine(seed, key.highlightStyle.colorRgba);
+        hashCombine(seed, key.highlightStyle.backgroundRgba);
+        hashCombine(seed, key.highlightStyle.underline);
         return seed;
     }
 
@@ -39,7 +47,8 @@ namespace {
     bool equalLabelKeys(const LhsT& lhs, const RhsT& rhs) noexcept {
         if (lhs.fontSizePx != rhs.fontSizePx || lhs.maxWidthPx != rhs.maxWidthPx ||
             lhs.colorRgba != rhs.colorRgba || lhs.font != rhs.font ||
-            lhs.lines.size() != rhs.lines.size())
+            lhs.lines.size() != rhs.lines.size() || lhs.highlightStyle != rhs.highlightStyle ||
+            !std::ranges::equal(lhs.highlightRanges, rhs.highlightRanges))
             return false;
 
         for (size_t i = 0; i < lhs.lines.size(); ++i) {
@@ -55,6 +64,94 @@ namespace {
         // Pango reads exactly BYTE_LEN bytes when length >= 0, so null termination is not required.
         // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
         pango_layout_set_text(layout, line.data(), BYTE_LEN);
+    }
+
+    guint16 pangoChannel(double channel) noexcept {
+        return static_cast<guint16>(std::lround(std::clamp(channel, 0.0, 1.0) * 65535.0));
+    }
+
+    constexpr std::string_view ELLIPSIS = "…";
+
+    struct SShownText {
+        std::vector<std::string>         lines;
+        std::vector<Winview::STextRange> ranges;
+    };
+
+    // Drops the start of lines whose matches would otherwise be ellipsized away.
+    SShownText showMatches(PangoLayout* layout, std::span<const std::string_view> lines,
+                           std::span<const Winview::STextRange> ranges) {
+        SShownText shown{.lines  = {lines.begin(), lines.end()},
+                         .ranges = {ranges.begin(), ranges.end()}};
+        if (ranges.empty())
+            return shown;
+
+        const int MAX_WIDTH = pango_layout_get_width(layout);
+        pango_layout_set_width(layout, -1);
+        pango_layout_set_attributes(layout, nullptr);
+        setLayoutText(layout, ELLIPSIS);
+        int ellipsisWidth = 0;
+        pango_layout_get_size(layout, &ellipsisWidth, nullptr);
+
+        for (size_t i = 0; i < lines.size(); ++i) {
+            setLayoutText(layout, lines[i]);
+            if (pango_layout_get_direction(layout, 0) == PANGO_DIRECTION_RTL)
+                continue;
+
+            const size_t START = Winview::matchViewStart(
+                lines, ranges, i, {.max = MAX_WIDTH, .ellipsis = ellipsisWidth},
+                [layout](size_t byte) {
+                    PangoRectangle pos{};
+                    pango_layout_index_to_pos(layout, static_cast<int>(byte), &pos);
+                    return pos.x;
+                });
+            if (START == 0)
+                continue;
+
+            shown.lines[i] = std::string(ELLIPSIS).append(lines[i].substr(START));
+            std::erase_if(shown.ranges,
+                          [&](const auto& range) { return range.line == i && range.end <= START; });
+            for (auto& range : shown.ranges) {
+                if (range.line != i)
+                    continue;
+                range.start = std::max(range.start, START) - START + ELLIPSIS.size();
+                range.end   = range.end - START + ELLIPSIS.size();
+            }
+        }
+
+        pango_layout_set_width(layout, MAX_WIDTH);
+        return shown;
+    }
+
+    void setLayoutHighlight(PangoLayout* layout, size_t line,
+                            const COverviewLabels::SHighlight& highlight) {
+        PangoAttrList* attrs = nullptr;
+        for (const auto& range : highlight.ranges) {
+            if (range.line != line)
+                continue;
+            if (!attrs)
+                attrs = pango_attr_list_new();
+
+            const auto ADD = [&](PangoAttribute* attr) {
+                attr->start_index = static_cast<guint>(range.start);
+                attr->end_index   = static_cast<guint>(range.end);
+                pango_attr_list_insert(attrs, attr);
+            };
+            if (const auto& C = highlight.color; C.a > 0.0) {
+                ADD(pango_attr_foreground_new(pangoChannel(C.r), pangoChannel(C.g),
+                                              pangoChannel(C.b)));
+                ADD(pango_attr_foreground_alpha_new(pangoChannel(C.a)));
+            }
+            if (const auto& C = highlight.background; C.a > 0.0) {
+                ADD(pango_attr_background_new(pangoChannel(C.r), pangoChannel(C.g),
+                                              pangoChannel(C.b)));
+                ADD(pango_attr_background_alpha_new(pangoChannel(C.a)));
+            }
+            if (highlight.underline)
+                ADD(pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+        }
+        pango_layout_set_attributes(layout, attrs);
+        if (attrs)
+            pango_attr_list_unref(attrs);
     }
 }
 
@@ -150,16 +247,24 @@ bool COverviewLabels::ensureMeasureResources() {
 
 COverviewLabels::STextTexture
 COverviewLabels::textureForLines(std::span<const std::string_view> lines, int fontSizePx,
-                                 int maxWidthPx, const CHyprColor& color, std::string_view font) {
+                                 int maxWidthPx, const CHyprColor& color, std::string_view font,
+                                 const SHighlight& highlight) {
     if (lines.empty() || fontSizePx <= 0 || maxWidthPx <= 0)
         return {};
 
+    const auto          HIGHLIGHT_STYLE = highlight.ranges.empty() ?
+                 SHighlightStyle{} :
+                 SHighlightStyle{packColorRgba(highlight.color), packColorRgba(highlight.background),
+                        highlight.underline};
+
     const SLabelKeyView KEY_VIEW{
-        .font       = font,
-        .fontSizePx = fontSizePx,
-        .maxWidthPx = maxWidthPx,
-        .colorRgba  = packColorRgba(color),
-        .lines      = lines,
+        .font            = font,
+        .fontSizePx      = fontSizePx,
+        .maxWidthPx      = maxWidthPx,
+        .colorRgba       = packColorRgba(color),
+        .lines           = lines,
+        .highlightRanges = highlight.ranges,
+        .highlightStyle  = HIGHLIGHT_STYLE,
     };
 
     if (const auto IT = cache.find(KEY_VIEW); IT != cache.end()) {
@@ -187,13 +292,18 @@ COverviewLabels::textureForLines(std::span<const std::string_view> lines, int fo
     pango_layout_set_height(measure->layout, 0);
     pango_font_description_free(fontDesc);
 
+    const auto SHOWN          = showMatches(measure->layout, lines, highlight.ranges);
+    auto       shownHighlight = highlight;
+    shownHighlight.ranges     = SHOWN.ranges;
+
     std::vector<int> lineHeights;
     lineHeights.reserve(lines.size());
     int measuredWidth = 1;
     int totalHeight   = 0;
 
-    for (const auto line : lines) {
-        setLayoutText(measure->layout, line);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        setLayoutText(measure->layout, SHOWN.lines[i]);
+        setLayoutHighlight(measure->layout, i, shownHighlight);
 
         PangoRectangle inkRect{};
         PangoRectangle logicalRect{};
@@ -230,8 +340,10 @@ COverviewLabels::textureForLines(std::span<const std::string_view> lines, int fo
     pango_cairo_update_layout(cr, measure->layout);
     double yOffset = 0.0;
     for (size_t i = 0; i < lines.size(); ++i) {
-        if (lines.size() > 1)
-            setLayoutText(measure->layout, lines[i]);
+        if (lines.size() > 1) {
+            setLayoutText(measure->layout, SHOWN.lines[i]);
+            setLayoutHighlight(measure->layout, i, shownHighlight);
+        }
         cairo_move_to(cr, 0.0, yOffset);
         pango_cairo_show_layout(cr, measure->layout);
         yOffset += static_cast<double>(lineHeights[i]);
@@ -255,11 +367,13 @@ COverviewLabels::textureForLines(std::span<const std::string_view> lines, int fo
     }
 
     SLabelKey ownedKey{
-        .font       = std::string(font),
-        .fontSizePx = fontSizePx,
-        .maxWidthPx = maxWidthPx,
-        .colorRgba  = KEY_VIEW.colorRgba,
-        .lines      = {},
+        .font            = std::string(font),
+        .fontSizePx      = fontSizePx,
+        .maxWidthPx      = maxWidthPx,
+        .colorRgba       = KEY_VIEW.colorRgba,
+        .lines           = {},
+        .highlightRanges = {highlight.ranges.begin(), highlight.ranges.end()},
+        .highlightStyle  = HIGHLIGHT_STYLE,
     };
     ownedKey.lines.reserve(lines.size());
     for (const auto line : lines)
